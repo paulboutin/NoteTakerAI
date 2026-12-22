@@ -1,0 +1,11 @@
+.build/
+.tools/
+vendor/
+models/*.bin
+models/*.gguf
+models/*.part
+models/diarization/
+recordings/
+.DS_Store
+*.app/
+

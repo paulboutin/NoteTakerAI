@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.16)
+project(NoteTakerCleanup LANGUAGES C CXX)
+add_subdirectory(../../vendor/llama.cpp llama)
+add_executable(dictation-cleanup ../DictationCleanup.cpp)
+target_link_libraries(dictation-cleanup PRIVATE llama)
+target_compile_features(dictation-cleanup PRIVATE cxx_std_17)
