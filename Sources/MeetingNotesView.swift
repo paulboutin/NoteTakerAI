@@ -70,7 +70,7 @@ struct MeetingNotesView: View {
                     VStack(alignment: .leading, spacing: 7) {
                         Text(verbatim: item.text).font(.system(size: 15)).lineSpacing(3).textSelection(.enabled)
                         if let id = item.segmentID, let source = session.transcript.first(where: { $0.id == id }) {
-                            reference(source)
+                            reference(source, through: item.endSegmentID)
                         }
                     }
                 }
@@ -78,12 +78,16 @@ struct MeetingNotesView: View {
         }
     }
 
-    private func reference(_ passage: TranscriptSegment) -> some View {
-        let end = session.playbackEnd(for: passage)
+    private func reference(_ passage: TranscriptSegment, through lastID: UUID?) -> some View {
+        let last = lastID.flatMap { id in session.transcript.first { $0.id == id } } ?? passage
+        let end = session.playbackEnd(for: last)
+        let sourceText = last.id == passage.id ? passage.text : session.transcript
+            .filter { $0.start >= passage.start && $0.start <= last.start && $0.source == passage.source && $0.speakerID == passage.speakerID }
+            .map(\.text).joined(separator: " ")
         let name = passage.speakerID.map(session.speakerName) ?? passage.source
-        let key = "note:" + passage.id.uuidString
+        let key = "note:" + passage.id.uuidString + ":" + last.id.uuidString
         return DisclosureGroup {
-            Text(verbatim: passage.text).lineSpacing(3).textSelection(.enabled)
+            Text(verbatim: sourceText).lineSpacing(3).textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
         } label: {
             HStack(spacing: 10) {

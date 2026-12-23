@@ -9,6 +9,7 @@ struct MeetingNotes: Codable, Equatable {
         let text: String
         let segmentID: UUID?
         let start: Double?
+        var endSegmentID: UUID?
     }
 
     let sourceDigest: Data
@@ -73,6 +74,8 @@ enum MeetingNotesEngine {
         let id: UUID
         let start: Double
         let text: String
+        var previousID: UUID?
+        var endID: UUID?
     }
     struct Section {
         let summary: String
@@ -104,8 +107,15 @@ enum MeetingNotesEngine {
             result[pair.element] = name.isEmpty ? "Speaker \(pair.offset + 1)" : name
         }
         var groups = [[Line]](), group = [Line](), bytes = 0
+        var previous: TranscriptSegment?
         for segment in session.transcript.sorted(by: { $0.start < $1.start }) {
             try Task.checkCancellation()
+            var previousID: UUID?
+            if let previous, previous.source == segment.source, previous.speakerID == segment.speakerID,
+               segment.start - previous.end < TranscriptLayout.longPause {
+                previousID = previous.id
+            }
+            previous = segment
             let name = segment.speakerID.flatMap { labels[$0] } ?? segment.source
             let prefix = String(name.prefix(60)).replacingOccurrences(of: "\n", with: " ") + ": "
             var remaining = segment.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")[...]
@@ -122,7 +132,8 @@ enum MeetingNotesEngine {
                 if bytes + text.utf8.count + 8 > limit {
                     groups.append(group); group = []; bytes = 0
                 }
-                group.append(Line(id: segment.id, start: segment.start, text: text))
+                group.append(Line(id: segment.id, start: segment.start, text: text, previousID: previousID))
+                previousID = segment.id
                 bytes += text.utf8.count + 8
                 remaining = remaining[end...].drop(while: \.isWhitespace)
             }
@@ -148,7 +159,7 @@ enum MeetingNotesEngine {
             let words = (line.text.split(separator: ":", maxSplits: 1).last.map(String.init) ?? line.text).trimmingCharacters(in: .whitespaces)
             let explicit = !words.contains("?") && words.range(of: promise, options: .regularExpression) != nil
             guard explicit || chosen.contains(index + 1) else { return nil }
-            return .init(text: line.text, segmentID: line.id, start: line.start)
+            return .init(text: line.text, segmentID: line.id, start: line.start, endSegmentID: line.endID)
         })
     }
 
@@ -177,6 +188,32 @@ enum MeetingNotesEngine {
         return false
     }
 
+    // Recognition windows are shorter than many sentences. Retain both ends of
+    // the citation and only join contiguous speech from the same input and voice.
+    static func sentenceLines(_ lines: [Line]) throws -> [Line] {
+        var result = [Line]()
+        for line in lines {
+            try Task.checkCancellation()
+            guard let colon = line.text.range(of: ": ") else { continue }
+            let speaker = String(line.text[..<colon.upperBound])
+            let passage = String(line.text[colon.upperBound...])
+            var first = true
+            passage.enumerateSubstrings(in: passage.startIndex..., options: .bySentences) { value, _, _, _ in
+                guard let words = value?.trimmingCharacters(in: .whitespacesAndNewlines), !words.isEmpty else { return }
+                if first, let last = result.last, line.previousID == (last.endID ?? last.id),
+                   let end = last.text.last, !".!?…".contains(end),
+                   last.text.utf8.count + words.utf8.count < 2000 {
+                    result[result.count - 1] = Line(id: last.id, start: last.start,
+                                                   text: last.text + " " + words, endID: line.id)
+                } else {
+                    result.append(Line(id: line.id, start: line.start, text: speaker + words))
+                }
+                first = false
+            }
+        }
+        return result
+    }
+
     // Rank complete sentences from every affected passage. Never turn a
     // question into a decision or infer an owner from adjacent speakers.
     static func extract(_ lines: [Line]) throws -> Section {
@@ -190,27 +227,19 @@ enum MeetingNotesEngine {
         let stop = Set("this that were with will about there have just what know would could really going they're think need when your from then like".split(separator: " ").map(String.init))
         var candidates = [Candidate](), tasks = [MeetingNotes.Point]()
         var counts = [String: Int](), seen = Set<String>()
-        for line in lines {
+        for source in try sentenceLines(lines) {
             try Task.checkCancellation()
-            guard let colon = line.text.range(of: ": ") else { continue }
-            let speaker = String(line.text[..<colon.upperBound])
-            let passage = String(line.text[colon.upperBound...])
-            var sentences = [String]()
-            passage.enumerateSubstrings(in: passage.startIndex..., options: .bySentences) { value, _, _, _ in
-                if let value { sentences.append(value.trimmingCharacters(in: .whitespacesAndNewlines)) }
-            }
-            for words in sentences where !words.isEmpty {
-                let source = Line(id: line.id, start: line.start, text: speaker + words)
-                let promises = actions([], in: [source])
-                if !promises.isEmpty { tasks += promises; continue }
-                guard seen.insert(words.lowercased()).inserted else { continue }
-                let tokens = words.lowercased().split { !$0.isLetter && !$0.isNumber }
-                let terms = Set(tokens.filter { $0.count >= 4 }.map(String.init)).subtracting(stop)
-                for term in terms { counts[term, default: 0] += 1 }
-                let emphasisScore = words.range(of: emphasis, options: .regularExpression) == nil ? 0 : 40
-                let score = words.contains("?") ? -100 : emphasisScore + min(tokens.count, 16) - (tokens.count > 52 ? 18 : 0)
-                candidates.append(Candidate(line: source, words: words, terms: terms, priority: score))
-            }
+            guard let colon = source.text.range(of: ": ") else { continue }
+            let words = String(source.text[colon.upperBound...])
+            let promises = actions([], in: [source])
+            if !promises.isEmpty { tasks += promises; continue }
+            guard seen.insert(words.lowercased()).inserted else { continue }
+            let tokens = words.lowercased().split { !$0.isLetter && !$0.isNumber }
+            let terms = Set(tokens.filter { $0.count >= 4 }.map(String.init)).subtracting(stop)
+            for term in terms { counts[term, default: 0] += 1 }
+            let emphasisScore = words.range(of: emphasis, options: .regularExpression) == nil ? 0 : 40
+            let score = words.contains("?") ? -100 : emphasisScore + min(tokens.count, 16) - (tokens.count > 52 ? 18 : 0)
+            candidates.append(Candidate(line: source, words: words, terms: terms, priority: score))
         }
         var ranked = candidates.indices.map { i -> (index: Int, score: Int) in
             let c = candidates[i]
@@ -231,7 +260,7 @@ enum MeetingNotesEngine {
         }
         let points = picks.sorted().map { i in
             let line = candidates[i].line
-            return MeetingNotes.Point(text: line.text, segmentID: line.id, start: line.start)
+            return MeetingNotes.Point(text: line.text, segmentID: line.id, start: line.start, endSegmentID: line.endID)
         }
         let summary = picks.prefix(3).sorted().map { i in
             let c = candidates[i]

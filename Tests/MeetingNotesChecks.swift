@@ -81,6 +81,18 @@ func checkMeetingNotes(in directory: URL) async throws {
         try require(brief.summary.contains("staying in Toronto") && !brief.summary.contains("Montreal")
                     && brief.summary.contains("budget") && brief.followUps.map(\.text) == ["Paul: I'll call the landlord on Friday."],
                     "Keep the correction, unresolved issue and dated task distinct from the proposal")
+        var split = session
+        split.transcript = [segment(0, "a", "We agreed to release the prototype"),
+                            segment(5, "a", "on Tuesday. I'll send the new plan"),
+                            segment(10, "a", "to the testers on Friday."),
+                            segment(15, "b", "We need more participants.")]
+        let joined = try await draft(Engine.sections(split)) { _ in throw refused() }
+        try require(joined.summary.contains("We agreed to release the prototype on Tuesday.")
+                    && joined.followUps.first?.text == "Paul: I'll send the new plan to the testers on Friday."
+                    && joined.followUps.first?.start == 5 && joined.followUps.first?.endSegmentID == split.transcript[2].id, "Rejoin sentences split across recognition windows with their original start time")
+        split.transcript[1].speakerID = "b"
+        let separate = try Engine.sentenceLines(Engine.sections(split).flatMap { $0 })
+        try require(separate.allSatisfy { $0.endID == nil }, "Keep different speakers separate even across unfinished sentences")
         let chunks = sections[0].map { [$0] }
         let mixed = try await draft(chunks) { rows in
             if rows[0].start == 8 { throw refused() }
