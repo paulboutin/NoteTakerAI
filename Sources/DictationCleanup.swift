@@ -1,10 +1,43 @@
 import Foundation
 
+enum DictationCleanupMode: String, CaseIterable {
+    case off, speech, grammar
+
+    static let key = "dictationCleanupMode"
+    static func preference(in defaults: UserDefaults = .standard) -> Self {
+        if let value = defaults.string(forKey: key), let mode = Self(rawValue: value) { return mode }
+        return defaults.bool(forKey: "dictationCleanupEnabled") ? .grammar : .off
+    }
+
+    var title: String {
+        switch self {
+        case .off: return "Keep Original"
+        case .speech: return "Polish Speech"
+        case .grammar: return "Polish Speech + Grammar"
+        }
+    }
+
+    func clean(_ incoming: String, after prefix: String, worker: DictationCleanupWorker) async throws -> String {
+        guard self != .off else { return DictationContinuation.combine(prefix, with: incoming) }
+        try DictationCleanupPolicy.checkSize(incoming)
+        let polished = SpeechPolish.apply(incoming)
+        guard !polished.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return DictationContinuation.combine(prefix, with: incoming)
+        }
+        let edited = self == .grammar ? try await worker.run(polished) : polished
+        return DictationContinuation.combine(prefix, with: edited)
+    }
+}
+
 enum DictationCleanupPolicy {
-    static func chunks(_ text: String) throws -> [String] {
+    static func checkSize(_ text: String) throws {
         guard text.utf8.count <= 12000 else {
             throw AppError.message("This dictation is too long for the lightweight cleanup pass. Original text kept.")
         }
+    }
+
+    static func chunks(_ text: String) throws -> [String] {
+        try checkSize(text)
         var remaining = text.trimmingCharacters(in: .whitespacesAndNewlines), result: [String] = []
         while !remaining.isEmpty {
             if remaining.utf8.count <= 1200 { result.append(remaining); break }

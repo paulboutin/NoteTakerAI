@@ -103,7 +103,19 @@ func checkTranscriptPlayback(in directory: URL) async throws {
         memset(samples.floatChannelData![0], 0, 48000 * MemoryLayout<Float>.size)
         try file.write(from: samples)
     }
-    let playback = TranscriptPlayback()
+    let suite = "NoteTakerAI-playback-\(UUID())"
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let devices = AudioDevices(defaults: defaults)
+    let playback = TranscriptPlayback(devices: devices)
+    if let output = devices.output.systemDefault {
+        devices.select(output.id, for: .output)
+        await playback.play(url: url, id: "routed", title: "Silent fixture", start: 0, end: 1, offset: 0)
+        try require(playback.isPlaying && playback.outputDeviceUID == output.id, "AVPlayer uses the selected Core Audio UID")
+        devices.select("", for: .output)
+        try require(playback.isPlaying && playback.outputDeviceUID == nil, "System playback follows macOS again")
+        playback.stop()
+    }
     await playback.play(url: url, id: "first", title: "Silent fixture", start: 11, end: 11.25, offset: 10)
     try require(playback.message == nil && playback.range?.fileStart == 1 && playback.isPlaying, "Real CAF playback seeks to the requested section")
     // Audio hardware may buffer its initial start, especially during a build.

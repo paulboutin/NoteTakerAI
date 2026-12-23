@@ -9,3 +9,13 @@ recordings/
 .DS_Store
 *.app/
 
+xcuserdata/
+*.xcuserstate
+*.mobileprovision
+*.provisionprofile
+*.p12
+*.p8
+*.xcarchive/
+*.dmg
+.env
+.env.*

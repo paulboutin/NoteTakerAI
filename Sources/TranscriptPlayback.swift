@@ -45,6 +45,24 @@ final class TranscriptPlayback: ObservableObject {
     @Published private(set) var range: TranscriptAudioRange?
     @Published private(set) var message: String?
     private var player: AVPlayer?
+    private let devices: AudioDevices
+    private var outputSubscription: AnyCancellable?
+    var outputDeviceUID: String? { player?.audioOutputDeviceUniqueID }
+
+    init(devices: AudioDevices) {
+        self.devices = devices
+        outputSubscription = devices.$output.sink { [weak self] route in
+            guard let self, let player = self.player else { return }
+            do { try self.applyOutput(route, to: player) }
+            catch { self.stop(); self.message = error.localizedDescription }
+        }
+    }
+
+    private func applyOutput(_ route: AudioRoute, to player: AVPlayer) throws {
+        // nil lets AVPlayer follow the system, including output changes during playback.
+        player.audioOutputDeviceUniqueID = route.preference.isEmpty ? nil : try route.resolve().id
+    }
+
     private var observer: Any?
     private var ended: NSObjectProtocol?
     private var failed: NSObjectProtocol?
@@ -69,6 +87,8 @@ final class TranscriptPlayback: ObservableObject {
             // of UI timers or scrolling/editing work on the main thread.
             item.forwardPlaybackEndTime = CMTime(seconds: range.fileEnd, preferredTimescale: 16000)
             let player = AVPlayer(playerItem: item)
+            devices.refresh()
+            try applyOutput(devices.output, to: player)
             self.player = player
             observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.1, preferredTimescale: 600), queue: .main) { [weak self] time in
                 Task { @MainActor in

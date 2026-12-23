@@ -3,6 +3,12 @@ import Foundation
 enum CaptureMode: String, Codable, CaseIterable, Identifiable {
     case microphone = "Microphone"
     case microphoneAndSystem = "Microphone + Mac audio"
+    case imported = "Imported Audio"
+    case watch = "Apple Watch"
+    case watchAndSystem = "Apple Watch + Mac audio"
+    var usesWatch: Bool { self == .watch || self == .watchAndSystem }
+    var includesMac: Bool { self == .microphoneAndSystem || self == .watchAndSystem }
+    var inputLabel: String { usesWatch ? "Apple Watch" : "Microphone" }
     var id: String { rawValue }
 }
 
@@ -62,6 +68,7 @@ struct Session: Codable, Identifiable {
     var projectID: UUID?
     var voiceEmbeddings: [String: [Double]]?
     var projectSpeakerLinks: [String: String]?
+    var meetingNotes: MeetingNotes?
 
     var speakerIDs: [String] {
         var seen = Set<String>()
@@ -78,9 +85,14 @@ struct Session: Codable, Identifiable {
         TranscriptLayout.blocks(from: transcript, links: projectSpeakerLinks ?? [:], turns: speakerTurns ?? [])
     }
 
-    var displayText: String {
-        editedText ?? readingBlocks.map {
-            "[\(Self.timestamp($0.start))] \($0.speakerID.map(speakerName) ?? $0.source): \($0.text)"
+    var displayText: String { transcriptText(polishSpeech: false) }
+
+    func transcriptText(polishSpeech: Bool) -> String {
+        if let editedText { return polishSpeech ? SpeechPolish.apply(editedText) : editedText }
+        return readingBlocks.compactMap { block -> String? in
+            let body = polishSpeech ? SpeechPolish.apply(block.text) : block.text
+            if polishSpeech && body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return nil }
+            return "[\(Self.timestamp(block.start))] \(block.speakerID.map(speakerName) ?? block.source): \(body)"
         }.joined(separator: "\n\n")
     }
 
@@ -161,4 +173,13 @@ struct SessionStore {
 enum AppError: LocalizedError {
     case message(String)
     var errorDescription: String? { if case .message(let text) = self { return text }; return nil }
+}
+
+extension Session {
+    func matchesLibraryQuery(_ query: String) -> Bool {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return term.isEmpty || title.localizedStandardContains(term)
+            || speakerNames?.values.contains(where: { $0.localizedStandardContains(term) }) == true
+            || transcript.contains(where: { $0.text.localizedStandardContains(term) })
+    }
 }

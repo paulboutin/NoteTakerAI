@@ -80,40 +80,65 @@ final class SystemAudioWriter: NSObject, SCStreamOutput, SCStreamDelegate, @unch
 }
 
 @MainActor
-final class Recorder: NSObject, AVAudioRecorderDelegate {
-    private var microphone: AVAudioRecorder?
+final class Recorder {
+    private weak var watch: WatchReceiver?
+    private var microphone: MicrophoneInput?
+    private var relay: MicrophoneRelay?
+    private var inputFailure: String?
     private var stream: SCStream?
     private var writer: SystemAudioWriter?
     private var beganAt: Date?
     var onFailure: ((String, Bool) -> Void)?
 
-    func start(in directory: URL, mode: CaptureMode) async throws {
-        let allowed = await AVCaptureDevice.requestAccess(for: .audio)
-        guard allowed else { throw AppError.message("Microphone access is required. Enable NoteTakerAI in System Settings → Privacy & Security → Microphone.") }
-
-        // Request Mac audio permission before starting the mic, so a denied prompt leaves no hidden recording.
+    func start(in directory: URL, mode: CaptureMode, devices: AudioDevices, watch: WatchReceiver) async throws {
+        if !mode.usesWatch {
+            guard await AVCaptureDevice.requestAccess(for: .audio) else {
+                throw AppError.message("Microphone permission is required to record from this Mac.")
+            }
+        }
         var filter: SCContentFilter?
-        if mode == .microphoneAndSystem {
+        if mode.includesMac {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             guard let display = content.displays.first else { throw AppError.message("No display is available for Mac audio capture.") }
             filter = SCContentFilter(display: display, excludingWindows: [])
         }
-        let settings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatLinearPCM,
-            AVSampleRateKey: 16000.0,
-            AVNumberOfChannelsKey: 1,
-            AVLinearPCMBitDepthKey: 16,
-            AVLinearPCMIsFloatKey: false,
-            AVLinearPCMIsBigEndianKey: false
-        ]
-        let recorder = try AVAudioRecorder(url: directory.appendingPathComponent("microphone.caf"), settings: settings)
-        recorder.delegate = self
-        guard recorder.prepareToRecord() else { throw AppError.message("Could not prepare the microphone. Check the selected input in Sound settings.") }
-        let startTime = CMClockGetTime(CMClockGetHostTimeClock())
-        beganAt = Date()
-        guard recorder.record() else { throw AppError.message("Could not start the microphone.") }
-        microphone = recorder
+        let destination = directory.appendingPathComponent("microphone.caf")
+        inputFailure = nil
         do {
+            if mode.usesWatch {
+                guard watch.micAvailable else { throw AppError.message("Start Mac Mic on your Watch and keep the iPhone app open.") }
+                let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true)!
+                let relay = try MicrophoneRelay(format: format, url: destination) { [weak self] message in
+                    Task { @MainActor in self?.interruptWatch(message) }
+                }
+                self.watch = watch
+                self.relay = relay
+                watch.microphone = { [weak relay] data in
+                    let frames = AVAudioFrameCount(data.count / 2)
+                    guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else { return }
+                    buffer.frameLength = frames
+                    data.copyBytes(to: UnsafeMutableRawBufferPointer(start: buffer.int16ChannelData![0], count: data.count))
+                    relay?.append(buffer)
+                }
+                watch.interrupted = { [weak self] in self?.interruptWatch("Watch microphone disconnected. Check the saved audio.") }
+            } else {
+                devices.refresh()
+                let input = try MicrophoneInput(device: devices.input.resolve())
+                let relay = try MicrophoneRelay(format: input.format, url: destination) { [weak self, weak input] message in
+                    Task { @MainActor in
+                        guard let input else { return }
+                        self?.interrupt(input, message: message)
+                    }
+                }
+                self.relay = relay
+                microphone = input
+                try input.start(receive: { buffer in relay.append(buffer) }, interrupted: { [weak self, weak input] in
+                    guard let input else { return }
+                    self?.interrupt(input, message: "Microphone disconnected or changed. Check the saved audio.")
+                })
+            }
+            let startTime = CMClockGetTime(CMClockGetHostTimeClock())
+            beganAt = Date()
             if let filter {
                 let writer = SystemAudioWriter(url: directory.appendingPathComponent("computer.caf"), startTime: startTime)
                 writer.onFailure = { [weak self] message in
@@ -135,29 +160,32 @@ final class Recorder: NSObject, AVAudioRecorderDelegate {
                 try stream.addStreamOutput(writer, type: .audio, sampleHandlerQueue: writer.queue)
                 try await stream.startCapture()
             }
+            if let inputFailure { throw AppError.message(inputFailure) }
         } catch {
-            recorder.stop()
-            microphone = nil
-            if let stream { try? await stream.stopCapture() }
-            stream = nil
-            _ = writer?.finish()
-            writer = nil
+            _ = await stop()
             throw error
         }
     }
 
     func stop() async -> (duration: Double, tracks: [AudioTrack], notice: String?) {
         let duration = beganAt.map { Date().timeIntervalSince($0) } ?? 0
+        let label = watch == nil ? "Microphone" : "Apple Watch"
+        watch?.microphone = nil
+        watch?.interrupted = nil
+        watch = nil
         microphone?.stop()
         microphone = nil
+        let pending = relay
+        relay = nil
         if let stream { try? await stream.stopCapture() }
         stream = nil
-        var tracks = [AudioTrack(filename: "microphone.caf", label: "Microphone")]
-        var notice: String?
+        var tracks = [AudioTrack(filename: "microphone.caf", label: label)]
+        let writeFailure = await pending?.finishRecording()
+        var notice = inputFailure ?? writeFailure
         if let writer {
             let result = writer.finish()
             if result.hasAudio { tracks.append(AudioTrack(filename: "computer.caf", label: "Mac audio", offset: result.offset)) }
-            notice = result.failure
+            notice = notice ?? result.failure
             if !result.hasAudio && notice == nil { notice = "No Mac audio was received. The microphone recording was kept." }
         }
         writer = nil
@@ -165,11 +193,15 @@ final class Recorder: NSObject, AVAudioRecorderDelegate {
         return (duration, tracks, notice)
     }
 
-    nonisolated func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: Error?) {
-        Task { @MainActor in self.onFailure?("Microphone recording failed: \(error?.localizedDescription ?? "Unknown error"). The recording has been stopped.", true) }
+    private func interruptWatch(_ message: String) {
+        guard watch != nil, inputFailure == nil else { return }
+        inputFailure = message
+        onFailure?(message, true)
     }
 
-    nonisolated func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
-        if !flag { Task { @MainActor in self.onFailure?("Microphone recording ended unexpectedly. Check the saved audio.", true) } }
+    private func interrupt(_ input: MicrophoneInput, message: String) {
+        guard microphone === input, inputFailure == nil else { return }
+        inputFailure = message
+        onFailure?(message, true)
     }
 }

@@ -8,11 +8,15 @@ final class MenuBarIndicator {
     var activity: SpeechActivity
     private let idle = MenuBarIndicator.image(style: .idle)
     private let speech = MenuBarIndicator.image(style: .speech)
+    private let listening = NSImage(systemSymbolName: "mic.fill", accessibilityDescription: "Dictating in the background")!
+    private let speaking = NSImage(systemSymbolName: "mic.fill", accessibilityDescription: "Hearing speech")!
+        .withSymbolConfiguration(.init(paletteColors: [.systemOrange]))!
     private let recordingFrames = (0..<12).map { index in
         MenuBarIndicator.image(style: .recording, pulse: 0.5 + 0.5 * sin(Double(index) / 12 * 2 * .pi))
     }
     private var timer: Timer?
     private var recording = false, dictating = false, hadSpeech = false
+    private var background = false
     private var blinkBegan = 0.0
 
     init(button: NSStatusBarButton, activity: SpeechActivity) {
@@ -20,8 +24,8 @@ final class MenuBarIndicator {
         button.title = ""; button.imagePosition = .imageOnly
         button.contentTintColor = nil; button.image = idle
     }
-    func update(recording: Bool, dictating: Bool, description: String) {
-        self.recording = recording; self.dictating = dictating
+    func update(recording: Bool, dictating: Bool, background: Bool, description: String) {
+        self.recording = recording; self.dictating = dictating; self.background = background
         button.title = ""
         if button.toolTip != description {
             button.toolTip = description
@@ -53,7 +57,8 @@ final class MenuBarIndicator {
             if hearsSpeech && !hadSpeech { blinkBegan = now }
             hadSpeech = hearsSpeech
             let lit = hearsSpeech && (now - blinkBegan).truncatingRemainder(dividingBy: 0.8) < 0.5
-            show(lit ? speech : idle)
+            if background { show(lit ? speaking : listening) }
+            else { show(lit ? speech : idle) }
         }
     }
     private func show(_ image: NSImage) {

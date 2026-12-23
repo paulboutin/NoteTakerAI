@@ -33,18 +33,18 @@ final class TranscriptionWorker: @unchecked Sendable {
         lock.unlock()
     }
 
-    private func checkCancellation() throws {
+    func checkCancellation() throws {
         lock.lock()
         let value = cancelled
         lock.unlock()
         if value { throw CancellationError() }
     }
 
-    func run(session: Session, directory: URL,
+    func run(session: Session, directory: URL, turns: [SpeakerTurn] = [],
              progress: @escaping @Sendable (Double, Double, [TranscriptSegment]) -> Void) async throws -> [TranscriptSegment] {
         try await withTaskCancellationHandler(operation: {
             try await Task.detached(priority: .utility) {
-                try self.perform(session: session, directory: directory, progress: progress)
+                try self.perform(session: session, directory: directory, turns: turns, progress: progress)
             }.value
         }, onCancel: { self.cancel() })
     }
@@ -123,7 +123,7 @@ final class TranscriptionWorker: @unchecked Sendable {
         }
     }
 
-    private func perform(session: Session, directory: URL,
+    private func perform(session: Session, directory: URL, turns: [SpeakerTurn],
                          progress: @Sendable (Double, Double, [TranscriptSegment]) -> Void) throws -> [TranscriptSegment] {
         guard paths.isReady else { throw AppError.message("The local transcription engine or model is missing. Run scripts/build.sh to restore them.") }
         let scratch = directory.appendingPathComponent(".transcription-\(UUID().uuidString)", isDirectory: true)
@@ -134,23 +134,49 @@ final class TranscriptionWorker: @unchecked Sendable {
         guard total > 0 else { throw AppError.message("The recording is empty. Check your microphone input and try again.") }
         var done = 0.0
         var segments: [TranscriptSegment] = []
+        let wav = scratch.appendingPathComponent("chunk.wav")
+        let prefix = scratch.appendingPathComponent("result")
+        let json = prefix.appendingPathExtension("json")
+        let log = directory.appendingPathComponent("transcription.log")
         for (track, file) in inputs {
+            let plan = SpeechPlan(turns: turns, source: track.label)
+            func recognize(frames: AVAudioFramePosition, retry: Bool) throws -> [TranscriptSegment] {
+                try checkCancellation()
+                let offset = track.offset + Double(file.framePosition) / 16000
+                try? FileManager.default.removeItem(at: wav)
+                guard try writeChunk(from: file, frames: frames, to: wav) else { return [] }
+                try? FileManager.default.removeItem(at: json)
+                try invoke(wav: wav, prefix: prefix, log: log, retry: retry)
+                return try Self.readSegments(at: json, offset: offset, duration: Double(frames) / 16000,
+                                             source: track.label, requireConfidence: retry)
+            }
             while file.framePosition < file.length {
                 try checkCancellation()
-                let start = Double(file.framePosition) / 16000
-                let frames = min(AVAudioFramePosition(chunkSeconds * 16000), file.length - file.framePosition)
-                progress(done, total, segments)
-                let wav = scratch.appendingPathComponent("chunk.wav")
-                try? FileManager.default.removeItem(at: wav)
-                let hasSignal = try writeChunk(from: file, frames: frames, to: wav)
-                if hasSignal {
-                    let prefix = scratch.appendingPathComponent("result")
-                    try? FileManager.default.removeItem(at: prefix.appendingPathExtension("json"))
-                    try invoke(wav: wav, prefix: prefix, log: directory.appendingPathComponent("transcription.log"))
-                    let chunk = try Self.readSegments(at: prefix.appendingPathExtension("json"), offset: start + track.offset,
-                                                      duration: Double(frames) / 16000, source: track.label)
-                    segments.append(contentsOf: chunk)
+                let start = Double(file.framePosition) / 16000 + track.offset
+                var frames = min(max(1, AVAudioFramePosition(chunkSeconds * 16000)), file.length - file.framePosition)
+                if file.framePosition + frames < file.length {
+                    let cut = plan.boundary(start: start, limit: start + Double(frames) / 16000)
+                    frames = min(frames, max(1, AVAudioFramePosition(((cut - start) * 16000).rounded())))
                 }
+                progress(done, total, segments)
+                var chunk = try recognize(frames: frames, retry: false)
+                let resume = file.framePosition
+                let end = track.offset + Double(resume) / 16000
+                for window in plan.retries(start: start, end: end, transcript: chunk) {
+                    let lower = AVAudioFramePosition(((window.lowerBound - track.offset) * 16000).rounded())
+                    let upper = AVAudioFramePosition(((window.upperBound - track.offset) * 16000).rounded())
+                    guard lower >= 0, upper <= resume, upper > lower else { continue }
+                    file.framePosition = lower
+                    defer { file.framePosition = resume }
+                    do {
+                        let extra = try recognize(frames: upper - lower, retry: true)
+                        if SpeechPlan.plausible(extra, in: window, existing: chunk) { chunk.append(contentsOf: extra) }
+                    } catch {
+                        // A supplementary decode must not discard the full transcription.
+                        try checkCancellation()
+                    }
+                }
+                segments.append(contentsOf: chunk.sorted { $0.start < $1.start })
                 done += Double(frames) / 16000
                 progress(done, total, segments)
             }
@@ -183,9 +209,9 @@ final class TranscriptionWorker: @unchecked Sendable {
         return signal
     }
 
-    private func invoke(wav: URL, prefix: URL, log: URL) throws {
+    private func invoke(wav: URL, prefix: URL, log: URL, retry: Bool) throws {
         try execute(arguments: [paths.executable.path, "-m", paths.model.path, "-f", wav.path,
-                                "-l", "en", "-t", "1", "-p", "1", "-bs", "1", "-bo", "1", "-ng", "-sns", "-ojf", "-of", prefix.path], log: log)
+                                "-l", "en", "-t", "1", "-p", "1", "-bs", retry ? "3" : "1", "-bo", "1", "-ng", "-sns", "-ojf", "-of", prefix.path], log: log)
     }
 
     private func execute(arguments: [String], log: URL) throws {
@@ -218,11 +244,11 @@ final class TranscriptionWorker: @unchecked Sendable {
         }
     }
 
-    static func readSegments(at url: URL, offset: Double, duration: Double, source: String) throws -> [TranscriptSegment] {
+    static func readSegments(at url: URL, offset: Double, duration: Double, source: String, requireConfidence: Bool = false) throws -> [TranscriptSegment] {
         struct Response: Decodable {
             struct Item: Decodable {
                 struct Offsets: Decodable { var from: Double; var to: Double }
-                struct Token: Decodable { var text: String; var offsets: Offsets?; var id: Int }
+                struct Token: Decodable { var text: String; var offsets: Offsets?; var id: Int; var p: Double? }
                 var offsets: Offsets
                 var text: String
                 var tokens: [Token]?
@@ -230,6 +256,12 @@ final class TranscriptionWorker: @unchecked Sendable {
             var transcription: [Item]
         }
         let response = try JSONDecoder().decode(Response.self, from: Data(contentsOf: url))
+        if requireConfidence {
+            for item in response.transcription {
+                let tokens = (item.tokens ?? []).filter { $0.id < 50256 && $0.text.contains { $0.isLetter || $0.isNumber } }
+                guard !tokens.isEmpty, tokens.reduce(0.0, { $0 + ($1.p ?? 0) }) / Double(tokens.count) >= 0.65 else { return [] }
+            }
+        }
         return response.transcription.compactMap { item in
             let text = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return nil }

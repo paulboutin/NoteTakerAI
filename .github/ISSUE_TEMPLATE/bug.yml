@@ -1,0 +1,33 @@
+name: Bug report
+description: Report a problem with capture, dictation, transcription, or sync.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: "This report will be public. Use invented text only. Never post recordings, private transcripts, voice data, or pairing codes."
+  - type: input
+    id: environment
+    attributes:
+      label: NoteTakerAI version, device, and OS version
+      placeholder: "NoteTakerAI 1.0, Apple silicon Mac, macOS 15.6"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      placeholder: "1. Open New Recording…"
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: sample
+    attributes:
+      label: Short fictional example
+      description: Paste just enough text to trigger the issue, if relevant.
+      render: markdown

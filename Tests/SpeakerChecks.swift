@@ -54,3 +54,40 @@ func checkSpeakers(in directory: URL) throws {
     try require(timed[0].words?.first?.start == 120, "Word timestamps include the chunk offset")
     print("PASS: speaker alignment, word boundaries, manual text and speaker corrections, renaming, persistence, legacy migration, cross-section identity")
 }
+
+func checkSentenceAlignment() throws {
+    func turn(_ from: Double, _ to: Double, _ who: String) -> SpeakerTurn {
+        SpeakerTurn(start: from, end: to, source: "Microphone", speakerID: who)
+    }
+    func phrase(_ text: String, _ from: Double, _ to: Double) -> TranscriptSegment {
+        TranscriptSegment(start: from, end: to, source: "Microphone", text: text,
+                          words: [TranscriptWord(start: from, end: to, text: " " + text)])
+    }
+    // Measured on a two-voice fixture. Whisper extended "price." through the pause
+    // to the next voice, whose first question starts immediately afterwards.
+    let turns = [turn(12.417, 17.294, "a"), turn(17.868, 18.678, "b")]
+    let words = [phrase("included in the", 16.31, 17.34), phrase("price.", 17.34, 18), phrase("Are you sure?", 18.01, 18.96)]
+    let assigned = SpeakerAlignment.assign(words, turns: turns)
+    try require(assigned.map(\.speakerID) == ["a", "a", "b"], "A weak final word stays with its sentence, not the next question")
+    try require(assigned.map(\.words) == words.map(\.words) && assigned.map(\.id) == words.map(\.id), "A refresh retains exact words, IDs and timestamps")
+    var manual = words
+    manual[1].manualSpeaker = true
+    manual[1].speakerID = "b"
+    try require(SpeakerAlignment.assign(manual, turns: turns)[1] == manual[1], "Manual labels win over sentence cues")
+    manual[1].speakerID = nil
+    try require(SpeakerAlignment.assign(manual, turns: turns)[1] == manual[1], "An explicitly unassigned word stays unassigned")
+    var separate = words
+    separate[1].source = "Mac audio"
+    try require(SpeakerAlignment.assign(separate, turns: turns)[1].speakerID == nil, "No borrowing from the other audio track")
+    let interruption = [turn(0, 2, "a"), turn(2, 2.35, "b"), turn(2.35, 5, "a")]
+    let reply = [phrase("If you", 1, 2), phrase("yes", 2, 2.32), phrase("want me to", 2.4, 3)]
+    try require(SpeakerAlignment.assign(reply, turns: interruption).map(\.speakerID) == ["a","b","a"], "Brief interruptions survive")
+    let handoff = [phrase("It has to be", 1, 2), phrase("Friday.", 2, 2.35)]
+    try require(SpeakerAlignment.assign(handoff, turns: interruption).last?.speakerID == "b", "Clear voice evidence permits finishing another person's sentence")
+    let middle = [phrase("We need", 0, 1), phrase("to", 1, 1.4), phrase("review this.", 1.4, 2)]
+    let noisy = [turn(0, 1.12, "a"), turn(1.12, 1.32, "b"), turn(1.32, 2, "a")]
+    try require(SpeakerAlignment.assign(middle, turns: noisy).allSatisfy { $0.speakerID == "a" }, "Ambiguous mid-sentence flicker does not split one speaker")
+    let silence = [phrase("We should", 0, 1), phrase("continue.", 3, 4)]
+    try require(SpeakerAlignment.assign(silence, turns: [turn(0, 1, "a")])[1].speakerID == nil, "Long gaps stay unknown")
+    print("PASS: sentence endings, ambiguous speaker transitions, interruptions, manual corrections, track isolation")
+}

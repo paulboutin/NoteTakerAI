@@ -21,7 +21,7 @@ else
         python3 -m pip install --target .tools/python 'cmake==3.31.6'
     fi
 fi
-"$cmake_bin" -S vendor/whisper.cpp -B .build/whisper -DCMAKE_BUILD_TYPE=Release \
+"$cmake_bin" -S vendor/whisper.cpp -B .build/whisper -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DGGML_NATIVE=OFF \
     -DBUILD_SHARED_LIBS=OFF -DGGML_METAL=OFF -DGGML_OPENMP=OFF -DGGML_BLAS=OFF \
     -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON
 nice -n 10 "$cmake_bin" --build .build/whisper --target whisper-cli -j 2

@@ -23,8 +23,13 @@ curl -fsSL --retry 3 https://raw.githubusercontent.com/microsoft/onnxruntime/v1.
 fetch https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2 \
     .build/downloads/segmentation.tar.bz2 24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488
 tar -xjf .build/downloads/segmentation.tar.bz2 -C models/diarization --strip-components=1
-fetch https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34_LM.onnx \
-    models/diarization/wespeaker_en_voxceleb_resnet34_LM.onnx e9848563da86f263117134dfd7ad63c92355b37de492b55e325400c9d9c39012
+# The release asset was replaced on 2026-12-07. Keep existing verified installations usable.
+embedding=models/diarization/wespeaker_en_voxceleb_resnet34_LM.onnx
+previous_sha=e9848563da86f263117134dfd7ad63c92355b37de492b55e325400c9d9c39012
+if [ ! -f "$embedding" ] || ! echo "$previous_sha  $embedding" | shasum -a 256 -c - >/dev/null 2>&1; then
+    fetch https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34_LM.onnx \
+        "$embedding" ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b
+fi
 curl -fsSL --retry 3 https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM/raw/main/README.md \
     -o models/diarization/WESPEAKER-MODEL-CARD.md
 curl -fsSL --retry 3 https://creativecommons.org/licenses/by/4.0/legalcode.txt -o models/diarization/WESPEAKER-LICENSE.txt

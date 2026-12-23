@@ -27,7 +27,7 @@ if [ ! -f models/QWEN-LICENSE.txt ]; then
 fi
 cmake_bin="$(command -v cmake || true)"
 if [ -z "$cmake_bin" ]; then cmake_bin="$PWD/.tools/python/cmake/data/bin/cmake"; fi
-"$cmake_bin" -S Native/CleanupCMake -B .build/cleanup-native -DCMAKE_BUILD_TYPE=Release \
+"$cmake_bin" -S Native/CleanupCMake -B .build/cleanup-native -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DGGML_NATIVE=OFF \
     -DBUILD_SHARED_LIBS=OFF -DLLAMA_BUILD_COMMON=OFF -DLLAMA_BUILD_TESTS=OFF \
     -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=OFF -DGGML_METAL=OFF \
     -DGGML_OPENMP=OFF -DGGML_BLAS=OFF -DGGML_ACCELERATE=OFF -DGGML_LLAMAFILE=OFF

@@ -17,6 +17,18 @@ func checkCaptureControls() throws {
     shortcuts.handle(.dictation, pressed: true)
     try require(actions == [.dictation, .recording, .dictation], "Held keys do not repeatedly start and stop capture; keys remain independent")
 
+    let suite = "NoteTakerAI.WindowTests." + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    try require(DictationWindowPreference.shouldShow(hasExternalTarget: true, defaults: defaults), "Show the window on first use")
+    defaults.set(true, forKey: DictationWindowPreference.backgroundKey)
+    try require(!DictationWindowPreference.shouldShow(hasExternalTarget: true, defaults: UserDefaults(suiteName: suite)!),
+                "Background dictation remembers the choice and suppresses the external window")
+    try require(DictationWindowPreference.shouldShow(hasExternalTarget: false, defaults: defaults), "Internal dictation always has a visible editor")
+    defaults.set(false, forKey: DictationWindowPreference.backgroundKey)
+    try require(DictationWindowPreference.shouldShow(hasExternalTarget: true, defaults: defaults), "Window can be restored for external dictation")
+    print("PASS: background dictation, external-only suppression, preference persistence and opt-out")
+
     let activity = SpeechActivity()
     try require(!activity.isRecent(at: 10), "Silence starts with the default icon")
     activity.observe(level: 0.03, at: 10)

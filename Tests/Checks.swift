@@ -24,6 +24,11 @@ struct Checks {
         session.status = .transcribed
         session.transcript = [TranscriptSegment(start: 3, end: 6, source: "Microphone", text: "Original text")]
         session.editedText = "My reviewed text"
+        var searchable = session
+        searchable.speakerNames = ["1": "Élodie"]
+        try require(searchable.matchesLibraryQuery("  recovery ") && searchable.matchesLibraryQuery("ORIGINAL TEXT")
+                    && searchable.matchesLibraryQuery("elodie") && searchable.matchesLibraryQuery("  ")
+                    && !searchable.matchesLibraryQuery("missing"), "Search matches title, passage, and speaker")
         try store.save(session)
         try require(try store.load().sessions[0].displayText == "My reviewed text", "Reviewed text survives restart")
         try require(Session.timestamp(3661) == "01:01:01", "Hour-long timestamp")
@@ -51,8 +56,15 @@ struct Checks {
         try store.delete(session)
         try require(!FileManager.default.fileExists(atPath: store.directory(for: session).path), "Explicit session deletion")
         print("PASS: persistence, recovery, corruption handling, transcript edits, timestamp offsets, deletion")
+        try await checkAudioImport(in: temporary)
+        try await checkWatchAudio(in: temporary)
+        try await checkMeetingNotes(in: temporary)
         try checkSystemAudioWriting(in: temporary)
+        try await checkAudioDevices(in: temporary)
         try checkSpeakers(in: temporary)
+        try checkSentenceAlignment()
+        try checkSpeechPlan(in: temporary)
+        if CommandLine.arguments.contains("--conversation") { try await checkConversation(project: project, directory: temporary) }
         try checkProjects(in: temporary)
         try checkTranscriptLayout()
         try checkSpeakerReview()
@@ -63,6 +75,7 @@ struct Checks {
         try await checkAppleDictationContinuity()
         try checkAppleRetryAudio()
         try checkCaptureControls()
+        try await checkSpeechPolish(in: temporary)
         try await checkDictationCleanup(in: temporary)
         if CommandLine.arguments.contains("--cleanup") { try await checkRealDictationCleanup(project: project, temporary: temporary) }
         if CommandLine.arguments.contains("--dictation") { try await checkWhisperDictation(project: project, temporary: temporary) }
@@ -88,6 +101,12 @@ struct Checks {
         try require(try !FileManager.default.contentsOfDirectory(atPath: directory.path).contains { $0.hasPrefix(".transcription-") }, "Temporary audio chunks are cleaned up")
         print("PASS: real offline transcription with bounded chunks (\(String(format: "%.1f", Date().timeIntervalSince(began)))s)")
         print(text)
+
+        let imported = try await AudioImport.prepare(directory.appendingPathComponent("sample.wav"), projectID: UUID(), root: store.root)
+        let importedText = try await TranscriptionWorker(paths: paths).run(session: imported, directory: store.directory(for: imported)) { _, _, _ in }
+        try require(importedText.contains { $0.text.lowercased().contains("country") } &&
+                    importedText.allSatisfy { $0.source == imported.tracks[0].label }, "Local engine transcribes the imported working copy")
+        print("PASS: imported audio transcribes locally with playback source labels")
 
         let cancelled = TranscriptionWorker(paths: paths)
         cancelled.cancel()

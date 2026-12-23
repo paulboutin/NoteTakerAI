@@ -1,0 +1,17 @@
+name: Feature request
+description: Suggest a change to NoteTakerAI.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: task
+    attributes:
+      label: What are you trying to do?
+      description: Include the device you use and where the current workflow gets in the way.
+    validations:
+      required: true
+  - type: textarea
+    id: change
+    attributes:
+      label: How would you like NoteTakerAI to work?
+    validations:
+      required: true

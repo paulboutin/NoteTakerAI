@@ -8,37 +8,55 @@ struct SpeakerManagerView: View {
     @State private var removing = false
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("Speakers in this conversation").font(.title2.weight(.semibold))
-                Spacer()
-                Button("Done") { dismiss() }
-            }
-            Text("Add a label only when a person is missing. The expected speaker count guides detection; it does not add or remove these labels.")
-                .font(.callout).foregroundStyle(.secondary)
-            Text("Names are shared with linked project speakers. Merge and Remove affect this conversation only.")
-                .font(.caption).foregroundStyle(.secondary)
+            Text("Speakers").font(.title2.bold())
+            Text("Names are shared across this project. Merging or removing a speaker only changes this recording.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let session = model.selected {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        ForEach(Array(session.speakerIDs.enumerated()), id: \.element) { number, id in
-                            let count = session.transcript.filter { $0.speakerID == id }.count
-                            HStack(alignment: .center, spacing: 12) {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text("Speaker \(number + 1)").font(.caption).foregroundStyle(.secondary)
-                                    TextField("Name", text: Binding(get: { model.selected?.speakerNames?[id] ?? "" }, set: { model.renameSpeaker(id, name: $0) }))
-                                        .textFieldStyle(.roundedBorder).frame(width: 200)
+                let ids = session.speakerIDs
+                List {
+                    ForEach(Array(ids.enumerated()), id: \.element) { number, id in
+                        let count = session.transcript.filter { $0.speakerID == id }.count
+                        HStack(spacing: 12) {
+                            SpeakerBadge(index: number, name: session.speakerName(id))
+                            VStack(alignment: .leading, spacing: 4) {
+                                TextField("Speaker \(number + 1)", text: Binding(
+                                    get: { model.selected?.speakerNames?[id] ?? "" },
+                                    set: { if model.selection == session.id { model.renameSpeaker(id, name: $0) } }
+                                )).textFieldStyle(.plain).font(.headline)
+                                    .accessibilityLabel("Name for speaker \(number + 1)")
+                                Text(count == 1 ? "1 section" : "\(count) sections")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Menu {
+                                if let people = model.currentProject?.speakers, !people.isEmpty {
+                                    Menu("Use Project Speaker", systemImage: "person.2") {
+                                        ForEach(people) { person in
+                                            Button(person.name) { model.linkSpeaker(id, to: person.id) }
+                                        }
+                                    }
+                                    Divider()
                                 }
-                                Text(count == 0 ? "No transcript sections" : "\(count) sections").font(.caption).foregroundStyle(.secondary)
-                                Spacer()
-                                Button("Merge…") {
-                                    source = id; removing = false
-                                    destination = session.speakerIDs.first { $0 != id } ?? ""
-                                }.disabled(session.speakerIDs.count < 2)
-                                Button("Remove…") { source = id; removing = true; destination = "" }
-                            }.padding(10).background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
-                        }
+                                Button("Merge…", systemImage: "person.2") {
+                                    source = id
+                                    removing = false
+                                    destination = ids.first { $0 != id } ?? ""
+                                }.disabled(ids.count < 2)
+                                Button("Remove…", systemImage: "minus.circle", role: .destructive) {
+                                    source = id
+                                    removing = true
+                                    destination = ""
+                                }
+                            } label: {
+                                Label("Options for " + session.speakerName(id), systemImage: "ellipsis.circle")
+                            }.menuStyle(.borderlessButton).labelStyle(.iconOnly).fixedSize()
+                                .help("Link, merge, or remove this speaker")
+                        }.padding(.vertical, 6)
                     }
-                }.frame(minHeight: 180, maxHeight: 330)
+                }.listStyle(.inset).frame(height: 220).disabled(model.busy || source != nil)
+                    .overlay {
+                        if ids.isEmpty { ContentUnavailableView("No Speakers", systemImage: "person.2") }
+                    }
                 if let source, session.speakerIDs.contains(source) {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("\(removing ? "Remove" : "Merge") \(session.speakerName(source)) (Speaker \((session.speakerIDs.firstIndex(of: source) ?? 0) + 1))")
@@ -63,10 +81,14 @@ struct SpeakerManagerView: View {
                 }
             }
             HStack {
-                Button("Add missing person", action: model.addSpeaker).disabled(model.busy)
+                Button("Add Speaker", systemImage: "plus", action: model.addSpeaker)
+                    .disabled(model.busy || source != nil)
+                if model.canUndoSpeakerMerge {
+                    Button("Undo Speaker Change", action: model.undoSpeakerMerge).disabled(model.busy || source != nil)
+                }
                 Spacer()
-                if model.canUndoSpeakerMerge { Button("Undo speaker change", action: model.undoSpeakerMerge).disabled(model.busy) }
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction).disabled(source != nil)
             }
-        }.padding(22).frame(width: 680)
+        }.padding(22).frame(width: 560)
     }
 }

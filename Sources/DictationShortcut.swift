@@ -1,6 +1,15 @@
 import Carbon
 import Foundation
 
+enum DictationWindowPreference {
+    static let backgroundKey = "dictateInBackground"
+
+    // Internal dictation needs an editor. Only hide it after pinning an external field.
+    static func shouldShow(hasExternalTarget: Bool, defaults: UserDefaults = .standard) -> Bool {
+        !hasExternalTarget || !defaults.bool(forKey: backgroundKey)
+    }
+}
+
 enum CaptureShortcut: UInt32, CaseIterable {
     case dictation = 1, recording = 2
     static let signature: UInt32 = 0x4E544149

@@ -1,0 +1,497 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 46;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		5233ABE32BE1CEE7A83FD204 /* WatchLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49AEBB807BD2A7B31091D4E9 /* WatchLink.swift */; };
+		68CA337780FBC78CFDBB4AB5 /* Phone.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6DB7748D4C268AB4DDCC7B67 /* Phone.swift */; };
+		6A4276A697A67F04FB33B802 /* WatchLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49AEBB807BD2A7B31091D4E9 /* WatchLink.swift */; };
+		787D229450F76E781AED9C3F /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = CAC87BA1D92E2444C79D65A7 /* Foundation.framework */; };
+		94C22317D30053B1383E8EAD /* NoteTakerWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = 6B890815C9B2A7FDA5E8D472 /* NoteTakerWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		9B420E08D31E2A6EDAFE55BE /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3E4FF79F744633D1220321B2 /* Foundation.framework */; };
+		AE2B5EEB3EE7D5AC05C7985C /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 6CC3D0EC1E76F1BEAFE53AED /* Assets.xcassets */; };
+		C28C5F9A3411439346C704B2 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 6CC3D0EC1E76F1BEAFE53AED /* Assets.xcassets */; };
+		E7E686EAA5D1F9BC35AF9301 /* Watch.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5C7A9EDAEDCFE7377C8AEA1 /* Watch.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		D95AF0F1555ED1F1E1D8BAE4 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 32CC8370169D02487F7F9B6F /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 581CE30C6611C8D2FE341A08;
+			remoteInfo = NoteTakerWatch;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		5954344799569E33FF89A711 /* Embed Watch Content */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(CONTENTS_FOLDER_PATH)/Watch";
+			dstSubfolderSpec = 16;
+			files = (
+				94C22317D30053B1383E8EAD /* NoteTakerWatch.app in Embed Watch Content */,
+			);
+			name = "Embed Watch Content";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		3E4FF79F744633D1220321B2 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.0.sdk/System/Library/Frameworks/Foundation.framework; sourceTree = DEVELOPER_DIR; };
+		469E90FEC2DD4E96B7A31F6A /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		471CE7F8A5FF910ED37D85DD /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		49AEBB807BD2A7B31091D4E9 /* WatchLink.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WatchLink.swift; path = Sources/WatchLink.swift; sourceTree = "<group>"; };
+		6B890815C9B2A7FDA5E8D472 /* NoteTakerWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = NoteTakerWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		6CC3D0EC1E76F1BEAFE53AED /* Assets.xcassets */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = folder.assetcatalog; name = Assets.xcassets; path = Companion/Assets.xcassets; sourceTree = "<group>"; };
+		6DB7748D4C268AB4DDCC7B67 /* Phone.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Phone.swift; sourceTree = "<group>"; };
+		A056B2CC376D98E82A3EA106 /* NoteTakerPhone.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = NoteTakerPhone.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		CAC87BA1D92E2444C79D65A7 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = Platforms/WatchOS.platform/Developer/SDKs/WatchOS26.0.sdk/System/Library/Frameworks/Foundation.framework; sourceTree = DEVELOPER_DIR; };
+		D5C7A9EDAEDCFE7377C8AEA1 /* Watch.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Watch.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		49F10E7AB0603C24E24A6BBA /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				9B420E08D31E2A6EDAFE55BE /* Foundation.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D5E841F044AAD7563BC2933F /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				787D229450F76E781AED9C3F /* Foundation.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		1D4AA0ADF57E727807DF5FAD /* Watch */ = {
+			isa = PBXGroup;
+			children = (
+				D5C7A9EDAEDCFE7377C8AEA1 /* Watch.swift */,
+				471CE7F8A5FF910ED37D85DD /* Info.plist */,
+			);
+			name = Watch;
+			path = Companion/Watch;
+			sourceTree = "<group>";
+		};
+		3158FAFB480758D6BEE87C33 /* watchOS */ = {
+			isa = PBXGroup;
+			children = (
+				CAC87BA1D92E2444C79D65A7 /* Foundation.framework */,
+			);
+			name = watchOS;
+			sourceTree = "<group>";
+		};
+		550C6417A43452EF2946EAEE /* iOS */ = {
+			isa = PBXGroup;
+			children = (
+				3E4FF79F744633D1220321B2 /* Foundation.framework */,
+			);
+			name = iOS;
+			sourceTree = "<group>";
+		};
+		6D60A398A8D9E9CE89B3F123 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				550C6417A43452EF2946EAEE /* iOS */,
+				3158FAFB480758D6BEE87C33 /* watchOS */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		AF48C78DE21D84B93FED003C = {
+			isa = PBXGroup;
+			children = (
+				BCF401D6DB3BCCFFEF02A8F2 /* Products */,
+				6D60A398A8D9E9CE89B3F123 /* Frameworks */,
+				49AEBB807BD2A7B31091D4E9 /* WatchLink.swift */,
+				6CC3D0EC1E76F1BEAFE53AED /* Assets.xcassets */,
+				D5C0BC15C6F1E1D9C185693D /* Phone */,
+				1D4AA0ADF57E727807DF5FAD /* Watch */,
+			);
+			sourceTree = "<group>";
+		};
+		BCF401D6DB3BCCFFEF02A8F2 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A056B2CC376D98E82A3EA106 /* NoteTakerPhone.app */,
+				6B890815C9B2A7FDA5E8D472 /* NoteTakerWatch.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		D5C0BC15C6F1E1D9C185693D /* Phone */ = {
+			isa = PBXGroup;
+			children = (
+				6DB7748D4C268AB4DDCC7B67 /* Phone.swift */,
+				469E90FEC2DD4E96B7A31F6A /* Info.plist */,
+			);
+			name = Phone;
+			path = Companion/Phone;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		581CE30C6611C8D2FE341A08 /* NoteTakerWatch */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 0D686585F4238F026B7FEA4F /* Build configuration list for PBXNativeTarget "NoteTakerWatch" */;
+			buildPhases = (
+				68B546F25AC15948F0DCA69F /* Sources */,
+				D5E841F044AAD7563BC2933F /* Frameworks */,
+				41A309F85993338B379FC9ED /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = NoteTakerWatch;
+			productName = NoteTakerWatch;
+			productReference = 6B890815C9B2A7FDA5E8D472 /* NoteTakerWatch.app */;
+			productType = "com.apple.product-type.application";
+		};
+		D920D20A1C34B7D33ADCC6A7 /* NoteTakerPhone */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 701E7B2AF9A43768E9B3D67D /* Build configuration list for PBXNativeTarget "NoteTakerPhone" */;
+			buildPhases = (
+				48A5470A19DC11E3E86BD644 /* Sources */,
+				49F10E7AB0603C24E24A6BBA /* Frameworks */,
+				CAE97FF01DF543BDC488E55A /* Resources */,
+				5954344799569E33FF89A711 /* Embed Watch Content */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				FC723545EDDB907BB4C3486C /* PBXTargetDependency */,
+			);
+			name = NoteTakerPhone;
+			productName = NoteTakerPhone;
+			productReference = A056B2CC376D98E82A3EA106 /* NoteTakerPhone.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		32CC8370169D02487F7F9B6F /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = 6972110AC1CD31635C24672D /* Build configuration list for PBXProject "NoteTakerAI" */;
+			compatibilityVersion = "Xcode 3.2";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = AF48C78DE21D84B93FED003C;
+			minimizedProjectReferenceProxies = 0;
+			preferredProjectObjectVersion = 100;
+			productRefGroup = BCF401D6DB3BCCFFEF02A8F2 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				D920D20A1C34B7D33ADCC6A7 /* NoteTakerPhone */,
+				581CE30C6611C8D2FE341A08 /* NoteTakerWatch */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		41A309F85993338B379FC9ED /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C28C5F9A3411439346C704B2 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CAE97FF01DF543BDC488E55A /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AE2B5EEB3EE7D5AC05C7985C /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		48A5470A19DC11E3E86BD644 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				68CA337780FBC78CFDBB4AB5 /* Phone.swift in Sources */,
+				5233ABE32BE1CEE7A83FD204 /* WatchLink.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		68B546F25AC15948F0DCA69F /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E7E686EAA5D1F9BC35AF9301 /* Watch.swift in Sources */,
+				6A4276A697A67F04FB33B802 /* WatchLink.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		FC723545EDDB907BB4C3486C /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = NoteTakerWatch;
+			target = 581CE30C6611C8D2FE341A08 /* NoteTakerWatch */;
+			targetProxy = D95AF0F1555ED1F1E1D8BAE4 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		0B981A2E10EA376723E58B66 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Companion/Phone/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = local.paulboutin.NoteTakerAI.relay;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = NO;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		5D7972F1DCEB0F49B0982878 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		6E8596322E3DFD78B0184531 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Companion/Phone/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = local.paulboutin.NoteTakerAI.relay;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = NO;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		9B1FAE3078D5CC2CAA425EDD /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Companion/Watch/Info.plist;
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = local.paulboutin.NoteTakerAI.relay.watchkitapp;
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "watchos watchsimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 4;
+				VALIDATE_PRODUCT = YES;
+				WATCHOS_DEPLOYMENT_TARGET = 10.0;
+			};
+			name = Release;
+		};
+		AC5D577E245EA39A70081F8E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		EB84DE94CA467B9EAD51A150 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Companion/Watch/Info.plist;
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = local.paulboutin.NoteTakerAI.relay.watchkitapp;
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "watchos watchsimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 10.0;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		0D686585F4238F026B7FEA4F /* Build configuration list for PBXNativeTarget "NoteTakerWatch" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				9B1FAE3078D5CC2CAA425EDD /* Release */,
+				EB84DE94CA467B9EAD51A150 /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		6972110AC1CD31635C24672D /* Build configuration list for PBXProject "NoteTakerAI" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AC5D577E245EA39A70081F8E /* Debug */,
+				5D7972F1DCEB0F49B0982878 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		701E7B2AF9A43768E9B3D67D /* Build configuration list for PBXNativeTarget "NoteTakerPhone" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				0B981A2E10EA376723E58B66 /* Release */,
+				6E8596322E3DFD78B0184531 /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 32CC8370169D02487F7F9B6F /* Project object */;
+}

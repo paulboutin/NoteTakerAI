@@ -22,7 +22,7 @@ func checkWhisperDictation(project: URL, temporary: URL) async throws {
     try input.read(into: original)
     // Exercise the actual microphone converter with 48 kHz stereo input.
     let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
-    let relay = try DictationMicrophoneRelay(format: format, worker: worker) { message in
+    let relay = try MicrophoneRelay(format: format, worker: worker) { message in
         Task { await events.append(WhisperDictationEvent(type: "error", message: message)) }
     }
     let start = Date()

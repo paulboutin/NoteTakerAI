@@ -8,7 +8,8 @@ final class DictationController: ObservableObject {
     @Published private(set) var isDictating = false
     @Published private(set) var isStopping = false
     @Published private(set) var isCleaning = false
-    @Published private(set) var cleanupEnabled: Bool
+    private var cleanupMode: DictationCleanupMode = .off
+    private var incomingText = ""
     @Published private(set) var originalText = ""
     @Published private(set) var cleanupSummary: String?
     @Published private(set) var targetName = ""
@@ -19,14 +20,13 @@ final class DictationController: ObservableObject {
     @Published private(set) var lastUsedEngine: DictationEngineChoice
     let speechActivity = SpeechActivity()
     var isActive: Bool { isStarting || isDictating || isStopping }
-    private let engine = AVAudioEngine()
-    private var relay: DictationMicrophoneRelay?
+    private var microphoneInput: MicrophoneInput?
+    private var relay: MicrophoneRelay?
     private var worker: WhisperDictationWorker?
     private var apple: AppleDictationSession?
     private var target: DictationTarget?
     private var transcript = DictationTranscript()
     private var generation = UUID()
-    private var tapInstalled = false
     private var stopTask: Task<Void, Never>?
     private var pendingSave: DispatchWorkItem?
     private var draftURL: URL?
@@ -42,7 +42,6 @@ final class DictationController: ObservableObject {
     }
 
     init(restoreLatest: Bool = true, draftsDirectory: URL? = nil) {
-        cleanupEnabled = UserDefaults.standard.bool(forKey: "dictationCleanupEnabled")
         selectedEngine = UserDefaults.standard.string(forKey: "dictationEngine").flatMap(DictationEngineChoice.init(rawValue:)) ?? .whisper
         lastUsedEngine = UserDefaults.standard.string(forKey: "lastDictationEngine").flatMap(DictationEngineChoice.init(rawValue:)) ?? .whisper
         drafts = draftsDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -58,11 +57,6 @@ final class DictationController: ObservableObject {
         }
     }
     func showMessage(_ message: String) { self.message = message }
-    func setCleanupEnabled(_ enabled: Bool) {
-        guard !isActive else { return }
-        cleanupEnabled = enabled
-        UserDefaults.standard.set(enabled, forKey: "dictationCleanupEnabled")
-    }
     func skipCleanup() {
         guard isCleaning else { return }
         cleanupSkipped = true; cleanupWorker?.cancel()
@@ -79,10 +73,12 @@ final class DictationController: ObservableObject {
             ?? "Whisper Base · Text appears after a short pause"
     }
 
-    func start(target: DictationTarget? = nil, continuing: Bool = false) async {
+    func start(devices: AudioDevices, target: DictationTarget? = nil, continuing: Bool = false) async {
         guard !isActive else { return }
         isStarting = true; message = nil; lastPhraseDelay = nil
         originalText = ""; cleanupSummary = nil; cleanupAllowed = false; cleanupSkipped = false
+        cleanupMode = .preference()
+        incomingText = ""
         continuationPrefix = continuing ? text : ""
         if !continuing { draftURL = nil; self.target = target; text = "" }
         speechActivity.reset()
@@ -108,15 +104,12 @@ final class DictationController: ObservableObject {
                 self.apple = apple
                 try await apple.start()
                 guard generation == token, !isStopping else { apple.cancel(); return }
-                let input = engine.inputNode, format = engine.inputNode.outputFormat(forBus: 0)
-                guard format.sampleRate > 0 && format.channelCount > 0 else { throw AppError.message("No microphone input is available.") }
+                let input = try prepareMicrophone(devices)
                 let router = apple.router
                 let activity = speechActivity
-                input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+                try input.start(receive: { buffer in
                     activity.observe(buffer); router.append(buffer)
-                }
-                tapInstalled = true
-                engine.prepare(); try engine.start()
+                }, interrupted: { [weak self] in self?.microphoneInterrupted(token) })
                 isDictating = true; isStarting = false
                 return
             }
@@ -126,9 +119,8 @@ final class DictationController: ObservableObject {
                 await self?.receive(event, token: token)
             }
             guard generation == token, !isStopping else { worker.cancel(); return }
-            let input = engine.inputNode, format = engine.inputNode.outputFormat(forBus: 0)
-            guard format.sampleRate > 0 && format.channelCount > 0 else { throw AppError.message("No microphone input is available.") }
-            let relay = try DictationMicrophoneRelay(format: format, worker: worker) { [weak self] message in
+            let input = try prepareMicrophone(devices)
+            let relay = try MicrophoneRelay(format: input.format, worker: worker) { [weak self] message in
                 Task { @MainActor in
                     guard let self, self.generation == token else { return }
                     self.fail(message)
@@ -136,11 +128,9 @@ final class DictationController: ObservableObject {
             }
             self.relay = relay
             let activity = speechActivity
-            input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+            try input.start(receive: { buffer in
                 activity.observe(buffer); relay.append(buffer)
-            }
-            tapInstalled = true
-            engine.prepare(); try engine.start()
+            }, interrupted: { [weak self] in self?.microphoneInterrupted(token) })
             isDictating = true; isStarting = false
         } catch {
             if generation == token, !isStopping { fail(error.localizedDescription) }
@@ -168,6 +158,7 @@ final class DictationController: ObservableObject {
 
     private func deliverText(_ latest: String) {
         guard !latest.isEmpty else { return }
+        incomingText = latest
         let combined = DictationContinuation.combine(continuationPrefix, with: latest)
         guard combined != text else { return }
         text = combined; scheduleSave()
@@ -212,7 +203,7 @@ final class DictationController: ObservableObject {
     }
 
     private func cleanUpIfEnabled() async {
-        guard cleanupEnabled, cleanupAllowed, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard cleanupMode != .off, cleanupAllowed, !incomingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         save()
         let raw = text, token = generation
         do {
@@ -224,8 +215,8 @@ final class DictationController: ObservableObject {
             let worker = DictationCleanupWorker(); cleanupWorker = worker; isCleaning = true
             let started = Date()
             defer { cleanupWorker = nil; isCleaning = false }
-            let cleaned = try await worker.run(raw)
-            guard generation == token, cleanupAllowed, !cleanupSkipped else { return }
+            let cleaned = try await cleanupMode.clean(incomingText, after: continuationPrefix, worker: worker)
+            guard generation == token, cleanupAllowed, !cleanupSkipped, text == raw else { return }
             text = cleaned; save()
             cleanupSummary = String(format: "Cleaned locally in %.1f seconds · Original draft kept", Date().timeIntervalSince(started))
             do { try target?.update(cleaned) }
@@ -237,9 +228,22 @@ final class DictationController: ObservableObject {
         }
     }
 
+    private func prepareMicrophone(_ devices: AudioDevices) throws -> MicrophoneInput {
+        devices.refresh()
+        let input = try MicrophoneInput(device: devices.input.resolve())
+        microphoneInput = input
+        return input
+    }
+
+    private func microphoneInterrupted(_ token: UUID) {
+        guard generation == token, isDictating, !isStopping else { return }
+        message = "Microphone disconnected or changed. Your draft was kept."
+        Task { await stop(cleanup: false) }
+    }
+
     private func stopMicrophone() {
-        engine.stop()
-        if tapInstalled { engine.inputNode.removeTap(onBus: 0); tapInstalled = false }
+        microphoneInput?.stop()
+        microphoneInput = nil
         speechActivity.reset()
     }
     private func fail(_ message: String) {
@@ -261,6 +265,7 @@ final class DictationController: ObservableObject {
         worker?.cancel(); worker = nil
         apple?.cancel(); apple = nil
         cleanupWorker?.cancel(); cleanupWorker = nil; isCleaning = false
+        incomingText = ""; continuationPrefix = ""
         save()
         isStarting = false; isDictating = false; isStopping = false
     }

@@ -67,7 +67,7 @@ func checkRealDictationCleanup(project: URL, temporary: URL) async throws {
     ]
     for sample in samples {
         let start = Date()
-        let result = try await DictationCleanupWorker(resources: resources).run(sample)
+        let result = try await DictationCleanupMode.grammar.clean(sample, after: "", worker: DictationCleanupWorker(resources: resources))
         if sample == samples[0] { try require(!result.lowercased().contains("um ") && !result.contains("the the"), "Real model removes filler and accidental repetition") }
         if sample == samples[1] { try require(result.contains("Yossi Matias"), "Real model preserves dictated names") }
         if sample == samples[2] { try require(result.contains("?") && !result.contains("Paris"), "Real model edits questions without answering") }

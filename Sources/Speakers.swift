@@ -133,46 +133,130 @@ struct SpeakerRegistry {
 }
 
 enum SpeakerAlignment {
+    private struct Attribution {
+        var speaker: String?
+        var uncertain: Bool
+        var nearby: Set<String>
+    }
+    private struct TimedWord {
+        let word: TranscriptWord
+        let evidence: Attribution
+        let segment: Int
+        var endsSentence: Bool {
+            let trimmed = word.text.trimmingCharacters(in: CharacterSet(charactersIn: "\"’”')]} "))
+            return trimmed.last.map { ".?!…".contains($0) } ?? false
+        }
+        var token: String { word.text.lowercased().trimmingCharacters(in: .alphanumerics.inverted) }
+    }
+
+    // A pause, a clear voice change, a short reply, or a manual edit outweighs
+    // grammar. Only reconsider words whose acoustic evidence is weak or tied.
+    private static let replies: Set<String> = [
+        "yes", "no", "yeah", "yep", "nope", "right", "sure", "okay", "ok", "thanks",
+        "absolutely", "exactly", "wait", "sorry", "really", "wow", "oh", "uh", "hmm", "mhm"
+    ]
+    private static let connectors: Set<String> = [
+        "a", "an", "the", "of", "to", "for", "with", "in", "on", "from", "and", "or", "that", "my", "your", "our"
+    ]
+
     static func assign(_ transcript: [TranscriptSegment], turns: [SpeakerTurn]) -> [TranscriptSegment] {
-        transcript.flatMap { segment -> [TranscriptSegment] in
-            if segment.manualSpeaker == true { return [segment] }
-            let relevant = turns.filter { $0.source == segment.source && $0.end >= segment.start - 0.7 && $0.start <= segment.end + 0.7 }
-            guard let words = segment.words, !words.isEmpty,
-                  words.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines) == segment.text else {
-                var copy = segment
-                copy.speakerID = bestSpeaker(start: segment.start, end: segment.end, turns: relevant)
-                return [copy]
-            }
+        let bySource = Dictionary(grouping: turns, by: \.source)
+        var output: [TranscriptSegment] = []
+        var sequence: [TimedWord] = []
+
+        func flush() {
+            guard !sequence.isEmpty else { return }
             var groups: [TranscriptSegment] = []
-            for word in words {
-                let id = bestSpeaker(start: word.start, end: word.end, turns: relevant)
-                if let last = groups.indices.last, groups[last].speakerID == id {
+            var previousIndex: Int?
+            for index in sequence.indices {
+                let item = sequence[index], word = item.word
+                let speaker = contextualSpeaker(at: index, in: sequence)
+                if let last = groups.indices.last, previousIndex == item.segment, groups[last].speakerID == speaker {
                     groups[last].end = max(groups[last].end, word.end)
                     groups[last].text += word.text
                     groups[last].words?.append(word)
                 } else {
-                    groups.append(TranscriptSegment(start: word.start, end: word.end, source: segment.source,
-                                                    text: word.text, words: [word], speakerID: id))
+                    let original = transcript[item.segment]
+                    groups.append(TranscriptSegment(id: previousIndex == item.segment ? UUID() : original.id,
+                                                    start: word.start, end: word.end, source: original.source,
+                                                    text: word.text, words: [word], speakerID: speaker))
                 }
+                previousIndex = item.segment
             }
-            for index in groups.indices { groups[index].text = groups[index].text.trimmingCharacters(in: .whitespacesAndNewlines) }
-            if groups.count == 1 { groups[0].id = segment.id }
-            return groups
+            for index in groups.indices {
+                groups[index].text = groups[index].text.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            output.append(contentsOf: groups)
+            sequence.removeAll(keepingCapacity: true)
         }
+
+        for (index, segment) in transcript.enumerated() {
+            if segment.manualSpeaker == true {
+                flush()
+                output.append(segment)
+                continue
+            }
+            let relevant = (bySource[segment.source] ?? []).filter { $0.end >= segment.start - 0.7 && $0.start <= segment.end + 0.7 }
+            guard let words = segment.words, !words.isEmpty,
+                  words.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines) == segment.text else {
+                flush()
+                var copy = segment
+                copy.speakerID = attribution(start: segment.start, end: segment.end, turns: relevant).speaker
+                output.append(copy)
+                continue
+            }
+            if let last = sequence.last, transcript[last.segment].source != segment.source { flush() }
+            for word in words {
+                let evidence = attribution(start: word.start, end: word.end, turns: relevant)
+                sequence.append(TimedWord(word: word, evidence: evidence, segment: index))
+            }
+        }
+        flush()
+        return output
     }
 
-    private static func bestSpeaker(start: Double, end: Double, turns: [SpeakerTurn]) -> String? {
+    private static func contextualSpeaker(at index: Int, in words: [TimedWord]) -> String? {
+        let item = words[index], current = item.evidence.speaker
+        guard item.evidence.uncertain, current != nil, !replies.contains(item.token) else { return current }
+        let before = index > 0 ? words[index - 1] : nil
+        let after = index + 1 < words.count ? words[index + 1] : nil
+        let left = before.flatMap { item.word.start - $0.word.end <= 0.45 ? $0 : nil }
+        let right = after.flatMap { $0.word.start - item.word.end <= 0.45 ? $0 : nil }
+        if let left, !left.endsSentence, let speaker = left.evidence.speaker,
+           item.evidence.nearby.contains(speaker), !left.evidence.uncertain {
+            if item.endsSentence || right?.evidence.speaker == speaker || connectors.contains(left.token) {
+                return speaker
+            }
+        }
+        if left?.endsSentence == true, !item.endsSentence, let right, !right.evidence.uncertain,
+           let speaker = right.evidence.speaker, item.evidence.nearby.contains(speaker) {
+            return speaker
+        }
+        return current
+    }
+
+    private static func attribution(start: Double, end: Double, turns: [SpeakerTurn]) -> Attribution {
         var overlap: [String: Double] = [:]
-        for turn in turns {
-            overlap[turn.speakerID, default: 0] += max(0, min(end, turn.end) - max(start, turn.start))
-        }
-        if let best = overlap.max(by: { $0.value < $1.value }), best.value > 0 { return best.key }
+        var nearby = Set<String>()
         let midpoint = (start + end) / 2
-        let nearest = turns.min { distance(midpoint, $0) < distance(midpoint, $1) }
-        return nearest.flatMap { distance(midpoint, $0) <= 0.7 ? $0.speakerID : nil }
-    }
-
-    private static func distance(_ point: Double, _ turn: SpeakerTurn) -> Double {
-        max(0, max(turn.start - point, point - turn.end))
+        var nearest: String?
+        var distance = 0.7
+        for turn in turns {
+            let gap = max(0, turn.start - end, start - turn.end)
+            if gap <= 0.25 { nearby.insert(turn.speakerID) }
+            let delta = max(0, turn.start - midpoint, midpoint - turn.end)
+            if delta < distance || (nearest == nil && delta == distance) {
+                nearest = turn.speakerID
+                distance = delta
+            }
+            let seconds = min(end, turn.end) - max(start, turn.start)
+            if seconds > 0 { overlap[turn.speakerID, default: 0] += seconds }
+        }
+        let ranked = overlap.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }
+        guard let best = ranked.first else { return Attribution(speaker: nearest, uncertain: true, nearby: nearby) }
+        let other = ranked.dropFirst().first?.value ?? 0
+        let duration = max(0.01, end - start)
+        return Attribution(speaker: best.key, uncertain: best.value < duration * 0.55 || best.value - other < duration * 0.25,
+                           nearby: nearby)
     }
 }

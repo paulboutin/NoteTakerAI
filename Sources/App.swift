@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import Combine
 import SwiftUI
+import UniformTypeIdentifiers
 
 @MainActor
 final class AppModel: ObservableObject {
@@ -12,8 +13,10 @@ final class AppModel: ObservableObject {
     @Published var mode: CaptureMode = .microphone
     @Published var isRecording = false
     @Published var isPreparing = false
+    @Published private(set) var importTitle: String?
     @Published var isTranscribing = false
     @Published var isIdentifyingSpeakers = false
+    @Published private(set) var generatingNotes = false
     @Published var elapsed: Double = 0
     @Published var progress: Double = 0
     @Published var progressDescription = ""
@@ -25,7 +28,10 @@ final class AppModel: ObservableObject {
     @Published private(set) var dictation = DictationController()
     @Published private(set) var captureSessionID: UUID?
     @Published private(set) var isReservingDictation = false
-    let playback = TranscriptPlayback()
+    let devices = AudioDevices()
+    lazy var watch = WatchReceiver(root: store.root.deletingLastPathComponent().appending(path: "Watch Inbox"))
+    private var shuttingDown = false
+    private(set) lazy var playback = TranscriptPlayback(devices: devices)
     @Published private(set) var canUndoSpeakerMerge = false
     private var speakerMergeUndo: SpeakerMergeUndo?
     @Published private(set) var canUndoTranscriptSplit = false
@@ -45,7 +51,7 @@ final class AppModel: ObservableObject {
     var selected: Session? { sessions.first { $0.id == selection } }
     var currentProject: RecordingProject? { projects.first { $0.id == selectedProjectID } }
     var visibleSessions: [Session] { sessions.filter { $0.projectID == selectedProjectID } }
-    var isProcessing: Bool { isTranscribing || isIdentifyingSpeakers }
+    var isProcessing: Bool { importTitle != nil || isTranscribing || isIdentifyingSpeakers || generatingNotes }
     var busy: Bool { isRecording || isPreparing || isProcessing || dictation.isActive || isReservingDictation }
 
     init() throws {
@@ -173,12 +179,12 @@ final class AppModel: ObservableObject {
         formatter.dateFormat = "MMM d, h:mm a"
         var session = Session(id: UUID(), title: "Conversation · \(formatter.string(from: date))", createdAt: date,
                               duration: 0, mode: mode, status: .recording,
-                              tracks: [AudioTrack(filename: "microphone.caf", label: "Microphone")] +
-                                (mode == .microphoneAndSystem ? [AudioTrack(filename: "computer.caf", label: "Mac audio")] : []))
+                              tracks: [AudioTrack(filename: "microphone.caf", label: mode.inputLabel)] +
+                                (mode.includesMac ? [AudioTrack(filename: "computer.caf", label: "Mac audio")] : []))
         session.projectID = selectedProjectID
         do {
             try store.save(session)
-            try await recorder.start(in: store.directory(for: session), mode: mode)
+            try await recorder.start(in: store.directory(for: session), mode: mode, devices: devices, watch: watch)
             sessions.insert(session, at: 0)
             selection = session.id
             recordingID = session.id
@@ -227,15 +233,96 @@ final class AppModel: ObservableObject {
         started = nil
     }
 
+    func chooseAudio() {
+        guard !busy else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Import Audio"
+        panel.message = "Choose audio, video, or saved NoteTakerAI recording folders to transcribe in \(currentProject?.name ?? "this project")."
+        panel.prompt = "Import and Transcribe"
+        panel.allowedContentTypes = [.audio, .movie, .folder]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        guard panel.runModal() == .OK else { return }
+        importAudio(panel.urls)
+    }
+
+    func receiveWatchClip() {
+        guard !shuttingDown, !busy, watch.problem == nil, let url = watch.pending.first,
+              let project = watch.projectID, let clip = WatchClip(url.lastPathComponent) else { return }
+        if sessions.contains(where: { $0.id == clip.id }) {
+            do { try watch.completed(url) } catch { watch.problem = error.localizedDescription }
+            return
+        }
+        importAudio([url], watchProject: project)
+    }
+
+    func importAudio(_ urls: [URL], watchProject: UUID? = nil) {
+        guard !busy, !urls.isEmpty, let projectID = watchProject ?? selectedProjectID else { return }
+        playback.stop()
+        saveNow()
+        importTitle = urls[0].lastPathComponent
+        progress = 0
+        job = Task { [self] in
+            defer { importTitle = nil; job = nil }
+            var failures: [String] = []
+            for (index, url) in urls.enumerated() {
+                if Task.isCancelled { break }
+                let number = urls.count > 1 ? "\(index + 1) of \(urls.count) · " : ""
+                let clip = watchProject == nil ? nil : WatchClip(url.lastPathComponent)
+                let title = clip?.title ?? (number + url.lastPathComponent)
+                importTitle = title
+                progress = 0
+                progressDescription = "Preparing audio…"
+                do {
+                    let session = try await AudioImport.prepare(url, projectID: projectID, root: store.root, watch: clip) { fraction in
+                        Task { @MainActor [weak self] in
+                            guard let self, self.importTitle == title, !self.isTranscribing else { return }
+                            self.progress = fraction
+                        }
+                    }
+                    sessions.insert(session, at: 0)
+                    if clip == nil || (selectedProjectID == projectID && selection == nil) { selection = session.id }
+                    if clip != nil { try watch.completed(url) }
+                    try Task.checkCancellation()
+                    guard engine.isReady else { throw AppError.message("Audio saved. The local transcription engine is missing.") }
+                    try await transcribe(session)
+                } catch is CancellationError {
+                    if clip != nil, watch.pending.contains(url) { watch.problem = "Sync paused. Retry to finish importing." }
+                    break
+                } catch {
+                    if clip != nil { watch.problem = error.localizedDescription; break }
+                    failures.append("\(url.lastPathComponent) — \(error.localizedDescription)")
+                }
+            }
+            if !failures.isEmpty {
+                let more = failures.count > 5 ? "\n… and \(failures.count - 5) more." : ""
+                error = failures.prefix(5).joined(separator: "\n") + more
+            }
+        }
+    }
+
     func transcribe() {
+        guard !busy, let session = selected else { return }
         clearTranscriptSplitUndo()
         playback.stop(); clearSpeakerMergeUndo()
-        guard !busy, let session = selected else { return }
         saveNow()
         guard engine.isReady else { error = "The local transcription files are missing. Rebuild with scripts/build.sh."; return }
         isTranscribing = true
+        job = Task {
+            defer { job = nil }
+            do { try await transcribe(session) }
+            catch is CancellationError {}
+            catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func transcribe(_ session: Session) async throws {
+        isTranscribing = true
+        defer { isTranscribing = false; self.worker = nil }
+        try Task.checkCancellation()
         progress = 0
-        progressDescription = "Preparing local transcription…"
+        progressDescription = "Finding voices and pauses…"
         let worker = TranscriptionWorker(paths: engine)
         self.worker = worker
         if let index = sessions.firstIndex(where: { $0.id == session.id }) {
@@ -243,63 +330,107 @@ final class AppModel: ObservableObject {
             persist(sessions[index])
         }
         let directory = store.directory(for: session)
-        let began = Date()
-        job = Task {
+        do {
+            let voiceStart = Date()
+            var detection: SpeakerDetection?
             do {
-                let segments = try await worker.run(session: session, directory: directory) { [weak self] done, total, partial in
-                    Task { @MainActor in
-                        guard let self, self.isTranscribing else { return }
-                        self.progress = total > 0 ? done / total : 0
-                        self.progressDescription = "Processed \(Session.timestamp(done)) of \(Session.timestamp(total)) of audio"
-                        // Keep a separate checkpoint; preserve any previous reviewed transcript until success.
-                        if let data = try? JSONEncoder().encode(partial) {
-                            try? data.write(to: directory.appendingPathComponent("partial-transcript.json"), options: .atomic)
-                        }
-                    }
-                }
-                if let index = sessions.firstIndex(where: { $0.id == session.id }) {
-                    sessions[index].transcript = segments
-                    sessions[index].editedText = nil
-                    sessions[index].originalTranscript = segments
-                    sessions[index].speakerTurns = nil
-                    sessions[index].speakerDetectionSeconds = nil
-                    sessions[index].transcriptionModel = "Whisper base.en Q5_1"
-                    sessions[index].status = .transcribed
-                    sessions[index].transcriptionSeconds = Date().timeIntervalSince(began)
-                    sessions[index].notice = segments.isEmpty ? "No text was detected. Check playback to confirm the microphone captured speech." : nil
-                    persist(sessions[index])
-                }
-                if !segments.isEmpty {
-                    isIdentifyingSpeakers = true
-                    isTranscribing = false
-                    progress = 0
-                    progressDescription = "Assigning voices automatically…"
-                    if let index = sessions.firstIndex(where: { $0.id == session.id }) {
-                        sessions[index].status = .identifyingSpeakers
-                        persist(sessions[index])
-                    }
-                    try await detectAndApply(sessionID: session.id, prior: session, worker: worker)
-                }
+                detection = try await detect(session, worker: worker, forTranscription: true)
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
-                if let index = sessions.firstIndex(where: { $0.id == session.id }) {
-                    sessions[index].status = sessions[index].transcript.isEmpty ? .ready : .transcribed
-                    sessions[index].notice = isIdentifyingSpeakers
-                        ? "Text is saved. Automatic voice assignment \(error is CancellationError ? "was cancelled" : "did not finish"); use Identify voices to retry."
-                        : error is CancellationError
-                        ? "Transcription cancelled. Audio and any earlier transcript were kept. Completed sections are in partial-transcript.json."
-                        : "Transcription failed. Your audio and any earlier transcript were kept."
-                    persist(sessions[index])
-                }
-                if !(error is CancellationError) { self.error = error.localizedDescription }
+                // Voice analysis is advisory. Always transcribe the full recording.
+                detection = nil
             }
-            isTranscribing = false
-            isIdentifyingSpeakers = false
-            self.worker = nil
-            job = nil
+            try worker.checkCancellation()
+            progress = 0.4
+            progressDescription = "Transcribing audio…"
+            let voiceTime = Date().timeIntervalSince(voiceStart)
+            let began = Date()
+            let segments = try await worker.run(session: session, directory: directory, turns: detection?.turns ?? []) { [weak self] done, total, partial in
+                Task { @MainActor in
+                    guard let self, self.worker === worker, self.isTranscribing else { return }
+                    self.progress = 0.4 + 0.6 * (total > 0 ? done / total : 0)
+                    self.progressDescription = "Transcribing · \(Session.timestamp(done)) of \(Session.timestamp(total))"
+                    if let data = try? JSONEncoder().encode(partial) {
+                        try? data.write(to: directory.appendingPathComponent("partial-transcript.json"), options: .atomic)
+                    }
+                }
+            }
+            try worker.checkCancellation()
+            guard let index = sessions.firstIndex(where: { $0.id == session.id }) else { return }
+            guard !segments.isEmpty else {
+                sessions[index].status = session.transcript.isEmpty ? .ready : .transcribed
+                sessions[index].notice = "No text was detected. Audio and any earlier transcript were kept."
+                persist(sessions[index])
+                return
+            }
+            var updated = session
+            updated.transcript = segments
+            updated.editedText = nil
+            updated.originalTranscript = segments
+            updated.speakerTurns = nil
+            updated.speakerDetectionSeconds = nil
+            updated.voiceEmbeddings = nil
+            updated.transcriptionModel = "Whisper base.en Q5_1"
+            updated.status = .transcribed
+            updated.transcriptionSeconds = Date().timeIntervalSince(began)
+            sessions[index] = updated
+            if let detection {
+                apply(detection, at: index, prior: session, seconds: voiceTime)
+            } else {
+                sessions[index].notice = "Transcript saved without voice labels. Choose Identify Voices to try again."
+                persist(sessions[index])
+            }
+        } catch {
+            if let index = sessions.firstIndex(where: { $0.id == session.id }) {
+                sessions[index].status = session.transcript.isEmpty ? .ready : .transcribed
+                sessions[index].notice = error is CancellationError
+                    ? "Transcription cancelled. Audio and any earlier transcript were kept."
+                    : "Transcription failed. Audio and any earlier transcript were kept."
+                persist(sessions[index])
+            }
+            throw error
         }
     }
 
-    func cancelTranscription() { worker?.cancel(); progressDescription = "Cancelling…" }
+    func generateMeetingNotes() {
+        guard !busy, let session = selected, !session.transcript.isEmpty else { return }
+        playback.stop()
+        generatingNotes = true
+        progress = 0
+        progressDescription = "Preparing meeting notes…"
+        job = Task {
+            defer { generatingNotes = false; job = nil }
+            do {
+                let notes = try await MeetingNotesEngine.generate(session) { [weak self] fraction, message in
+                    guard !Task.isCancelled else { return }
+                    self?.progress = fraction
+                    self?.progressDescription = message
+                }
+                try Task.checkCancellation()
+                guard let index = sessions.firstIndex(where: { $0.id == session.id }),
+                      sessions[index].notesDigest == notes.sourceDigest else { return }
+                if notes.isHighlights, let previous = sessions[index].currentNotes, !previous.isHighlights {
+                    self.error = "Apple Intelligence declined this pass. Your previously saved notes are unchanged."
+                    return
+                }
+                var updated = sessions[index]
+                updated.meetingNotes = notes
+                try store.save(updated)
+                sessions[index] = updated
+            } catch {
+                if !Task.isCancelled && !(error is CancellationError) {
+                    self.error = "Couldn’t generate meeting notes. \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    func cancelTranscription() {
+        job?.cancel()
+        worker?.cancel()
+        progressDescription = "Cancelling…"
+    }
 
     func identifySpeakers() {
         clearTranscriptSplitUndo()
@@ -317,7 +448,11 @@ final class AppModel: ObservableObject {
         }
         job = Task {
             do {
-                try await detectAndApply(sessionID: session.id, prior: session, worker: worker)
+                let began = Date()
+                let detection = try await detect(session, worker: worker, forTranscription: false)
+                try worker.checkCancellation()
+                guard let index = sessions.firstIndex(where: { $0.id == session.id }) else { throw CancellationError() }
+                apply(detection, at: index, prior: session, seconds: Date().timeIntervalSince(began))
             } catch {
                 if let index = sessions.firstIndex(where: { $0.id == session.id }) {
                     sessions[index].status = .transcribed
@@ -334,25 +469,27 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func detectAndApply(sessionID: UUID, prior: Session, worker: TranscriptionWorker) async throws {
-        guard let snapshot = sessions.first(where: { $0.id == sessionID }) else { throw CancellationError() }
-        let project = projects.first { $0.id == snapshot.projectID }
-        let began = Date()
-        let detection = try await worker.detectVoices(paths: speakerEngine, session: snapshot, directory: store.directory(for: snapshot),
-                                                     count: snapshot.speakerCountHint ?? 2, knownVoices: project?.knownVoices ?? [:]) { [weak self] done, total in
+    private func detect(_ session: Session, worker: TranscriptionWorker, forTranscription: Bool) async throws -> SpeakerDetection {
+        let project = projects.first { $0.id == session.projectID }
+        let detection = try await worker.detectVoices(paths: speakerEngine, session: session, directory: store.directory(for: session),
+                                                     count: session.speakerCountHint ?? 0, knownVoices: project?.knownVoices ?? [:]) { [weak self] done, total in
             Task { @MainActor in
-                guard let self, self.isIdentifyingSpeakers else { return }
-                self.progress = total > 0 ? done / total : 0
-                self.progressDescription = "Assigning voices · \(Session.timestamp(done)) of \(Session.timestamp(total))"
+                guard let self, self.worker === worker, self.isProcessing, !forTranscription || self.progress < 0.4 else { return }
+                let fraction = total > 0 ? done / total : 0
+                self.progress = forTranscription ? 0.4 * fraction : fraction
+                self.progressDescription = "Finding voices · \(Session.timestamp(done)) of \(Session.timestamp(total))"
             }
         }
         guard !detection.turns.isEmpty else { throw AppError.message("No clear voices were detected. Your text and corrections were kept.") }
-        guard let index = sessions.firstIndex(where: { $0.id == sessionID }) else { throw CancellationError() }
+        return detection
+    }
+
+    private func apply(_ detection: SpeakerDetection, at index: Int, prior: Session, seconds: Double) {
         sessions[index].applyVoices(detection, prior: prior)
-        sessions[index].speakerDetectionSeconds = Date().timeIntervalSince(began)
+        sessions[index].speakerDetectionSeconds = seconds
         sessions[index].status = .transcribed
-        sessions[index].notice = "Voices assigned automatically. Rename a voice to remember it in this project; use Edit transcript for individual corrections."
-        if let pi = projects.firstIndex(where: { $0.id == snapshot.projectID }) {
+        sessions[index].notice = nil
+        if let pi = projects.firstIndex(where: { $0.id == prior.projectID }) {
             for id in sessions[index].speakerIDs {
                 let personID = sessions[index].projectSpeakerLinks?[id] ?? id
                 if let person = projects[pi].speakers.firstIndex(where: { $0.id == personID }) {
@@ -365,7 +502,7 @@ final class AppModel: ObservableObject {
                        let vector = sessions[index].voiceEmbeddings?[id] { projects[pi].speakers[person].learn(vector) }
                 }
             }
-            try projectStore.save(projects[pi])
+            do { try projectStore.save(projects[pi]) } catch { self.error = error.localizedDescription }
             for si in sessions.indices where sessions[si].projectID == projects[pi].id {
                 if ProjectVoiceRecognition.apply(to: &sessions[si], project: projects[pi]) { persist(sessions[si]) }
             }
@@ -472,8 +609,8 @@ final class AppModel: ObservableObject {
         scheduleSave()
     }
 
-    func updateTitle(_ title: String) {
-        guard !busy, let index = sessions.firstIndex(where: { $0.id == selection }) else { return }
+    func updateTitle(_ title: String, for id: UUID) {
+        guard !busy, selection == id, let index = sessions.firstIndex(where: { $0.id == id }) else { return }
         sessions[index].title = title
         scheduleSave()
     }
@@ -539,12 +676,16 @@ final class AppModel: ObservableObject {
     }
 
     func exportTranscript() {
-        guard let session = selected else { return }
+        guard !busy, let session = selected else { return }
+        saveText(session.displayText, title: session.title)
+    }
+
+    func saveText(_ text: String, title: String, polished: Bool = false) {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.plainText]
-        panel.nameFieldStringValue = safeFilename(session.title) + ".txt"
+        panel.nameFieldStringValue = safeFilename(title) + (polished ? " - Polished.txt" : ".txt")
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do { try session.displayText.write(to: url, atomically: true, encoding: .utf8) }
+        do { try text.write(to: url, atomically: true, encoding: .utf8) }
         catch { self.error = error.localizedDescription }
     }
 
@@ -555,6 +696,17 @@ final class AppModel: ObservableObject {
             let url = try store.transcriptCopy(for: session)
             if !NSWorkspace.shared.open(url) { error = "Could not open the transcript copy. Use Export text… to save it elsewhere." }
         } catch { self.error = "Could not open the transcript: \(error.localizedDescription)" }
+    }
+
+    func copyMeetingNotes() {
+        guard !busy, let session = selected, let notes = session.currentNotes else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(notes.plainText(title: session.title), forType: .string)
+    }
+
+    func exportMeetingNotes() {
+        guard !busy, let session = selected, let notes = session.currentNotes else { return }
+        saveText(notes.plainText(title: session.title), title: session.title + " - Meeting Notes")
     }
 
     func copyTranscript() {
@@ -604,302 +756,20 @@ final class AppModel: ObservableObject {
     }
 
     func prepareForQuit() async {
+        shuttingDown = true
+        watch.stop()
         playback.stop()
         await dictation.stop(cleanup: false)
         if isRecording { await stopRecording() }
+        job?.cancel()
         worker?.cancel()
         await job?.value
         saveNow()
     }
 }
 
-struct ContentView: View {
-    @ObservedObject var model: AppModel
-    @State private var confirmDelete = false
-    @State private var confirmRetranscribe = false
-    @State private var confirmSpeakerDetection = false
-    @State private var isEditing = false
-    @State private var showNewProject = false
-    @State private var newProjectName = ""
-    @State private var showRenameProject = false
-    @State private var projectName = ""
-
-    var body: some View {
-        NavigationSplitView {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack {
-                    Picker("Project", selection: Binding(get: { model.selectedProjectID }, set: model.selectProject)) {
-                        ForEach(model.projects) { Text($0.name).tag(Optional($0.id)) }
-                    }.labelsHidden().disabled(model.busy)
-                    Button { projectName = model.currentProject?.name ?? ""; showRenameProject = true } label: { Image(systemName: "pencil") }
-                        .disabled(model.busy || model.currentProject == nil).help("Rename project…")
-                        .accessibilityLabel("Rename project")
-                    Button { newProjectName = ""; showNewProject = true } label: { Image(systemName: "folder.badge.plus") }
-                        .disabled(model.busy).help("Create a local project")
-                }.padding(12)
-                if let project = model.currentProject {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("PROJECT SPEAKERS").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                        if project.speakers.isEmpty {
-                            Text("Name a detected voice to remember it here.").font(.caption).foregroundStyle(.secondary)
-                        }
-                        ForEach(project.speakers) { person in
-                            HStack {
-                                Image(systemName: person.embedding == nil ? "person.crop.circle" : "person.wave.2")
-                                Text(person.name).lineLimit(1)
-                            }.font(.caption).help(person.embedding == nil ? "Needs a voice sample: identify voices in a named recording." : "Recognized in later recordings in this project.")
-                        }
-                    }.padding(.horizontal, 14).padding(.bottom, 10)
-                }
-                Divider()
-                Text("CONVERSATIONS").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding()
-                List(selection: $model.selection) {
-                    ForEach(model.visibleSessions) { session in
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(session.title.isEmpty ? "Untitled conversation" : session.title).font(.headline).lineLimit(2)
-                            HStack {
-                                Text(session.createdAt, style: .date)
-                                Spacer()
-                                Text(Session.timestamp(session.duration)).monospacedDigit()
-                            }.font(.caption).foregroundStyle(.secondary)
-                            Label(session.status.rawValue.capitalized, systemImage: session.status == .transcribed ? "text.alignleft" : "waveform")
-                                .font(.caption2).foregroundStyle(session.status == .recording ? Color.red : Color.secondary)
-                        }.padding(.vertical, 5).tag(session.id)
-                    }
-                }.disabled(model.busy)
-                Divider()
-                Label("Stored on this Mac", systemImage: "internaldrive").font(.caption).foregroundStyle(.secondary).padding()
-            }.navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 320)
-        } detail: {
-            if isEditing, let session = model.selected {
-                TranscriptReviewView(model: model, session: session, isEditing: $isEditing)
-            } else { VStack(alignment: .leading, spacing: 0) {
-                captureHeader
-                Divider()
-                if let session = model.selected { sessionView(session) }
-                else { emptyState }
-            }.frame(minWidth: 550) }
-        }
-        .frame(minWidth: 840, minHeight: 600)
-        .onChange(of: model.selection) { isEditing = false }
-        .alert("New local project", isPresented: $showNewProject) {
-            TextField("Project name", text: $newProjectName)
-            Button("Cancel", role: .cancel) {}
-            Button("Create") { model.createProject(newProjectName) }
-        } message: { Text("Recordings and remembered speakers are grouped within this project on your Mac.") }
-        .alert("Rename project", isPresented: $showRenameProject) {
-            TextField("Project name", text: $projectName)
-            Button("Cancel", role: .cancel) {}
-            Button("Save") { model.renameProject(projectName) }
-                .disabled(projectName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        } message: { Text("All conversations and remembered speakers stay in this project.") }
-        .alert("NoteTakerAI", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
-            Button("OK") { model.error = nil }
-        } message: { Text(model.error ?? "") }
-        .alert("Delete this conversation?", isPresented: $confirmDelete) {
-            Button("Cancel", role: .cancel) {}
-            Button("Delete", role: .destructive) { model.deleteSelected() }
-        } message: { Text("This permanently deletes this app’s local recording and transcript. Exported copies are kept.") }
-        .alert("Replace this transcript?", isPresented: $confirmRetranscribe) {
-            Button("Cancel", role: .cancel) {}
-            Button("Transcribe again") { model.transcribe() }
-        } message: { Text("A successful new transcription replaces the current text and your edits. Export it first if you want to keep a copy.") }
-        .alert("Identify speakers again?", isPresented: $confirmSpeakerDetection) {
-            Button("Cancel", role: .cancel) {}
-            Button("Identify speakers") { model.identifySpeakers() }
-        } message: { Text("Your names, text corrections, and manually corrected passages will be kept. The remaining voice labels will be refreshed automatically.") }
-    }
-
-    private var captureHeader: some View {
-        HStack {
-            Text("Recordings").font(.title2.weight(.semibold))
-            Spacer()
-            Picker("Audio", selection: $model.mode) {
-                ForEach(CaptureMode.allCases) { Text($0.rawValue).tag($0) }
-            }.labelsHidden().frame(maxWidth: 220).disabled(model.busy)
-            Button("New recording") { model.recordAction?() }
-                .buttonStyle(.borderedProminent).disabled(model.busy)
-                .keyboardShortcut("r", modifiers: [.command, .shift])
-        }.padding(18)
-    }
-
-    private var emptyState: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "waveform.circle").font(.system(size: 56, weight: .ultraLight)).foregroundStyle(.tint)
-            Text("Start with a conversation").font(.title2.weight(.medium))
-            Text("Press Record when you’re ready. Your audio is kept locally until you delete it.\nTranscribe creates the text and assigns voices automatically.")
-                .multilineTextAlignment(.center).foregroundStyle(.secondary).lineSpacing(5)
-            Text("English · Whisper Base · Offline speaker detection")
-                .font(.caption).foregroundStyle(.secondary)
-        }.frame(maxWidth: .infinity, maxHeight: .infinity).padding(28)
-    }
-
-    private func sessionView(_ session: Session) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            TextField("Conversation title", text: Binding(get: { model.selected?.title ?? "" }, set: model.updateTitle))
-                .font(.title3.weight(.semibold)).textFieldStyle(.plain).disabled(model.busy)
-            HStack(spacing: 12) {
-                Label(Session.timestamp(model.isRecording ? model.elapsed : session.duration), systemImage: "clock")
-                Text(session.mode.rawValue)
-                Spacer()
-                Button("Show files", action: model.revealSelected).disabled(model.busy)
-            }.font(.caption).foregroundStyle(.secondary)
-
-            if let notice = session.notice {
-                Label(notice, systemImage: "info.circle").font(.callout).foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if model.isProcessing {
-                VStack(alignment: .leading, spacing: 8) {
-                    ProgressView(value: model.progress)
-                    HStack {
-                        Text(model.progressDescription).font(.caption)
-                        Spacer()
-                        Button("Cancel", action: model.cancelTranscription)
-                    }
-                    Text("Runs after recording · One CPU thread · GPU off")
-                        .font(.caption2).foregroundStyle(.secondary)
-                }.padding().background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
-            }
-
-            if model.isRecording {
-                VStack(spacing: 14) {
-                    Image(systemName: "record.circle").font(.system(size: 42)).foregroundStyle(.red)
-                    Text("Capturing audio").font(.title3)
-                    Text("Transcribe after stopping to keep resources available for your call.")
-                        .foregroundStyle(.secondary).multilineTextAlignment(.center)
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                HStack {
-                    Button {
-                        if !session.displayText.isEmpty { confirmRetranscribe = true } else { model.transcribe() }
-                    } label: { Label(session.displayText.isEmpty ? "Transcribe" : "Transcribe again", systemImage: "text.badge.plus") }
-                        .disabled(model.busy || !model.engine.isReady)
-                    ForEach(session.tracks, id: \.filename) { track in
-                        Button { model.play(track) } label: { Label(track.label, systemImage: "play.circle") }
-                            .disabled(model.busy).help("Play this recording in NoteTakerAI")
-                    }
-                    Spacer()
-                    if !session.transcript.isEmpty {
-                        Button(isEditing ? "Done editing" : "Edit transcript") { isEditing.toggle() }.disabled(model.busy)
-                    }
-                }
-                if session.speakerTurns == nil || isEditing { HStack {
-                    Picker("Speakers", selection: Binding(get: { model.selected?.speakerCountHint ?? 2 }, set: model.updateSpeakerCount)) {
-                        Text("Estimate automatically").tag(0)
-                        ForEach(1...8, id: \.self) { Text(String($0)).tag($0) }
-                    }.frame(maxWidth: 240).disabled(model.busy)
-                    Button {
-                        if session.speakerTurns != nil { confirmSpeakerDetection = true } else { model.identifySpeakers() }
-                    } label: { Label(session.speakerTurns == nil ? "Identify voices" : "Refresh voices", systemImage: "person.2.wave.2") }
-                        .disabled(model.busy || session.transcript.isEmpty || !model.speakerEngine.isReady)
-                    Spacer()
-                }.help("Choose a known speaker count for more reliable results. This runs only after recording.") }
-                if session.speakerTurns == nil && !session.transcript.isEmpty {
-                    Text("Voices haven’t been identified in this earlier transcript. Identify voices assigns labels throughout it; adding a name alone doesn’t identify a voice.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                if !session.transcript.isEmpty { speakerNamesView(session) }
-                if session.displayText.isEmpty {
-                    VStack(spacing: 10) {
-                        Image(systemName: "text.alignleft").font(.largeTitle).foregroundStyle(.secondary)
-                        Text(model.isTranscribing ? "Your transcript will appear here." : "Your recording is saved.").font(.headline)
-                        Text("Transcription runs entirely on this Mac. You can edit and export the text afterward.")
-                            .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 10) {
-                            if isEditing {
-                                ForEach(session.transcript) { passage in
-                                    PassageView(model: model, passageID: passage.id, isEditing: true)
-                                }
-                            } else {
-                                ForEach(session.readingBlocks) { block in
-                                    VStack(alignment: .leading, spacing: 8) {
-                                        HStack {
-                                            TranscriptClipButton(playback: model.playback, id: session.id.uuidString + ":" + block.id,
-                                                                 start: block.start, end: block.end, disabled: model.busy) {
-                                                model.playSection(id: block.id, start: block.start, end: block.end, source: block.source,
-                                                                  title: block.speakerID.map(session.speakerName) ?? "Unassigned")
-                                            }
-                                            Text(block.speakerID.map(session.speakerName) ?? "Unassigned")
-                                                .font(.subheadline.weight(.semibold)).foregroundStyle(.tint)
-                                        }
-                                        Text(block.text).font(.body).textSelection(.enabled)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                    }.padding(12).background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
-                                }
-                            }
-                        }.padding(2)
-                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
-                    Text(isEditing ? "Correct words or individual labels here. Changes save automatically." : "Rename voices above to update the transcript. Remembered voices are shared within this project.")
-                        .font(.caption2).foregroundStyle(.secondary)
-                }
-                TranscriptPlaybackBar(playback: model.playback)
-                if let seconds = session.transcriptionSeconds {
-                    Text("\(session.transcriptionModel ?? "Earlier transcription") · \(Session.timestamp(seconds)) processing time")
-                        .font(.caption2).foregroundStyle(.secondary)
-                }
-            }
-            Divider()
-            HStack {
-                Button("Open transcript", action: model.openTranscript).disabled(model.busy || session.displayText.isEmpty)
-                    .help("Open a separate copy of your current transcript in your text editor. Changes there do not sync back here.")
-                Button("Copy transcript", action: model.copyTranscript).disabled(model.busy || session.displayText.isEmpty)
-                Button("Export text…", action: model.exportTranscript).disabled(model.busy || session.displayText.isEmpty)
-                Button("Save recording…", action: model.exportRecording).disabled(model.busy)
-                Spacer()
-                Button(role: .destructive) { confirmDelete = true } label: { Image(systemName: "trash") }
-                    .disabled(model.busy).help("Delete this conversation")
-            }
-        }.padding(22)
-    }
-
-    private func speakerNamesView(_ session: Session) -> some View {
-        ReviewSpeakerControls(model: model, session: session)
-    }
-
-}
-
-struct PassageView: View {
-    @ObservedObject var model: AppModel
-    let passageID: UUID
-    let isEditing: Bool
-
-    var body: some View {
-        if let session = model.selected, let passage = session.transcript.first(where: { $0.id == passageID }) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text(Session.timestamp(passage.start)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                    if !isEditing {
-                        Text(passage.speakerID.map(session.speakerName) ?? "Unassigned")
-                            .font(.subheadline.weight(.semibold)).foregroundStyle(.tint)
-                    }
-                    Spacer()
-                    if isEditing { Picker("Speaker", selection: Binding(get: {
-                        model.selected?.transcript.first { $0.id == passageID }?.speakerID ?? ""
-                    }, set: { model.updatePassage(passageID, speaker: $0) })) {
-                        Text("Unassigned").tag("")
-                        ForEach(session.speakerIDs, id: \.self) { Text(session.speakerName($0)).tag($0) }
-                    }.labelsHidden().frame(width: 160).disabled(model.busy)
-                        .accessibilityLabel("Speaker at " + Session.timestamp(passage.start)) }
-                }
-                if isEditing { TextField("Transcript text", text: Binding(get: {
-                    model.selected?.transcript.first { $0.id == passageID }?.text ?? ""
-                }, set: { model.updatePassage(passageID, text: $0) }), axis: .vertical)
-                    .font(.body).textFieldStyle(.plain).lineLimit(1...30).disabled(model.busy)
-                    .accessibilityLabel("Transcript at " + Session.timestamp(passage.start))
-                } else {
-                    Text(passage.text).font(.body).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }.padding(12).background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
-        }
-    }
-}
-
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
     var model: AppModel!
     private var window: NSWindow!
     private var recordingWindow: NSWindow?
@@ -944,10 +814,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                   app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
             Task { @MainActor in self?.lastExternalApplication = app }
         }
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1040, height: 740),
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 740),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = "NoteTakerAI — Recordings"
-        window.contentView = NSHostingView(rootView: ContentView(model: model))
+        window.title = "Recordings"
+        window.toolbarStyle = .unified
+        window.contentViewController = NSHostingController(rootView: ContentView(model: model))
+        window.setContentSize(NSSize(width: 1080, height: 740))
+        window.setFrameAutosaveName("Recordings")
         window.isReleasedWhenClosed = false
         window.center()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -989,6 +862,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if !unavailable.isEmpty {
             model.error = "Global shortcut unavailable: \(unavailable.map(\.name).joined(separator: ", ")). Use the menu bar controls."
         }
+        model.watch.onArrival = { [weak self] in self?.model.receiveWatchClip() }
+        model.watch.restore(projects: model.projects)
         refreshMenu()
         subscription = model.objectWillChange.sink { [weak self] _ in
             DispatchQueue.main.async { self?.refreshMenu() }
@@ -996,8 +871,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let mainMenu = NSMenu()
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "About NoteTakerAI", action: #selector(about), keyEquivalent: "")
-        appMenu.addItem(withTitle: "New dictation window", action: #selector(newDictationWindow), keyEquivalent: "n")
-        appMenu.addItem(withTitle: "Recording window", action: #selector(newRecordingWindow), keyEquivalent: "")
         appMenu.addItem(withTitle: "Open last dictation", action: #selector(openLastDictation), keyEquivalent: "")
         appMenu.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
         appMenu.addItem(.separator())
@@ -1006,6 +879,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let appItem = NSMenuItem()
         appItem.submenu = appMenu
         mainMenu.addItem(appItem)
+        let fileMenu = NSMenu(title: "File")
+        fileMenu.addItem(withTitle: "New Recording…", action: #selector(newRecordingWindow), keyEquivalent: "R").target = self
+        fileMenu.addItem(withTitle: "New Dictation", action: #selector(newDictationWindow), keyEquivalent: "n").target = self
+        fileMenu.addItem(withTitle: "Import Audio…", action: #selector(importAudioFiles), keyEquivalent: "i").target = self
+        fileMenu.addItem(.separator())
+        fileMenu.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let fileItem = NSMenuItem()
+        fileItem.submenu = fileMenu
+        mainMenu.addItem(fileItem)
         let editMenu = NSMenu(title: "Edit")
         editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
         editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
@@ -1030,6 +912,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     self.model.error = "Recording stopped because this Mac went to sleep. The audio captured so far was kept."
                 }
                 self.model.playback.stop()
+                if self.model.generatingNotes { self.model.cancelTranscription() }
                 if self.model.dictation.isActive {
                     await self.model.dictation.stop(cleanup: false)
                     self.model.dictation.showMessage("Dictation stopped because this Mac went to sleep. Your text was kept.")
@@ -1040,6 +923,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func refreshMenu() {
+        model.receiveWatchClip()
         if !model.dictation.text.isEmpty { lastDictationDocument = model.dictation }
         menuIndicator.activity = model.dictation.speechActivity
         let dictating = model.dictation.isDictating && !model.dictation.isStopping
@@ -1051,7 +935,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         else if dictating { description = "NoteTakerAI — Dictating into \(model.dictation.targetName) · Control–Shift–D to stop" }
         else if model.dictation.message != nil { description = "NoteTakerAI — Dictation needs attention · Open the menu for details" }
         else { description = "NoteTakerAI — Record: Control–Shift–R · Dictate: Control–Shift–D" }
-        menuIndicator.update(recording: model.isRecording, dictating: dictating, description: description)
+        let background = dictating && !dictationWindows.values.contains { $0.controller === model.dictation }
+        menuIndicator.update(recording: model.isRecording, dictating: dictating, background: background, description: description)
         recordItem.title = model.isRecording ? "Stop recording" : "Record"
         recordItem.isEnabled = !model.isPreparing && !model.isProcessing && !model.dictation.isActive
         dictateItem.title = model.dictation.isCleaning ? "Skip cleanup" : model.dictation.isStopping ? "Finishing dictation…" : model.dictation.isActive ? "Stop dictation" : "Dictate"
@@ -1067,7 +952,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         dictationStatusItem.action = nil; dictationStatusItem.isEnabled = false
         if !model.dictation.isActive, model.dictation.message != nil {
             dictationStatusItem.title = "Dictation needs attention · Open NoteTakerAI"
-            dictationStatusItem.action = #selector(openLastDictation); dictationStatusItem.isEnabled = true
+            dictationStatusItem.action = #selector(openCurrentDictation); dictationStatusItem.isEnabled = true
         }
     }
 
@@ -1077,7 +962,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if model.dictation.isActive { Task { await model.dictation.stop() }; return }
         let frontmost = NSWorkspace.shared.frontmostApplication
         // Starting from our own app creates an internal document. Starting from
-        // another app pins that app's field before the dictation window opens.
+        // another app pins that app's field before deciding whether to show a window.
         let external = frontmost?.processIdentifier != ProcessInfo.processInfo.processIdentifier ? frontmost : nil
         if external != nil, !DictationTarget.hasPermission {
             DictationTarget.requestPermission()
@@ -1090,12 +975,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let target = try external.map { try DictationTarget.capture(application: $0) }
             let controller = DictationController(restoreLatest: false)
             guard model.reserveDictationStart(controller) else { return }
-            showDictationDocument(controller, activate: false)
+            if DictationWindowPreference.shouldShow(hasExternalTarget: target != nil) {
+                showDictationDocument(controller, activate: false)
+            }
             Task {
                 defer { model.finishDictationStart() }
                 guard !model.isRecording, !model.isPreparing, !model.isProcessing, !controller.isActive else { return }
                 model.playback.stop()
-                await controller.start(target: target)
+                await controller.start(devices: model.devices, target: target)
             }
         } catch {
             let controller = DictationController(restoreLatest: false)
@@ -1109,7 +996,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if !model.dictation.isActive { model.useDictation(controller) }
         showDictationDocument(controller, activate: true)
     }
-    @objc func openLastDictation() { showDictationDocument(lastDictationDocument ?? model.dictation, activate: true) }
+    @objc func openCurrentDictation() { showDictationDocument(model.dictation, activate: true) }
+
+    @objc func openLastDictation() {
+        if model.dictation.isActive || model.isReservingDictation { openCurrentDictation() }
+        else { showDictationDocument(lastDictationDocument ?? model.dictation, activate: true) }
+    }
 
     private func showDictationDocument(_ controller: DictationController, activate: Bool) {
         let panel: NSWindow
@@ -1119,14 +1011,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 540),
                              styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
             dictationNumber += 1
-            panel.title = "Dictation \(dictationNumber) — NoteTakerAI"; panel.identifier = NSUserInterfaceItemIdentifier(id.uuidString)
+            panel.title = "Dictation \(dictationNumber)"; panel.identifier = NSUserInterfaceItemIdentifier(id.uuidString)
             panel.isReleasedWhenClosed = false; panel.delegate = self
             panel.contentView = NSHostingView(rootView: DictationDocumentView(model: model, controller: controller, resume: { [weak self, weak controller] in
                 guard let self, let controller, self.model.reserveDictationStart(controller) else { return }
                 self.model.playback.stop()
                 Task {
                     defer { self.model.finishDictationStart() }
-                    await controller.start(continuing: true)
+                    await controller.start(devices: self.model.devices, continuing: true)
                 }
             }, newDocument: { [weak self] in self?.newDictationWindow() }))
             panel.center(); dictationWindows[id] = (panel, controller)
@@ -1156,10 +1048,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func showWindow() { window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
     @objc func showSettings() {
         if settingsWindow == nil {
-            let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 310),
+            let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 560),
                                  styleMask: [.titled, .closable], backing: .buffered, defer: false)
             panel.title = "Settings"; panel.isReleasedWhenClosed = false
-            panel.contentView = NSHostingView(rootView: DictationSettingsHost(model: model))
+            panel.contentView = NSHostingView(rootView: SettingsView(model: model))
             panel.center(); settingsWindow = panel
         }
         settingsWindow?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
@@ -1168,6 +1060,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard !model.isPreparing, !model.isProcessing, !model.dictation.isActive, !model.isReservingDictation else { return }
         if model.isRecording { model.toggleRecording(); return }
         showRecordingWindow(startImmediately: true)
+    }
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        item.action != #selector(importAudioFiles) || !model.busy
+    }
+    @objc func importAudioFiles() {
+        guard !model.busy else { return }
+        showWindow()
+        model.chooseAudio()
     }
     @objc func newRecordingWindow() {
         if model.isRecording {
@@ -1179,11 +1079,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard !model.busy else { return }
         recordingWindow?.close()
         model.prepareRecordingWindow()
-        let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 470, height: 390),
+        let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 470),
                              styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
-        panel.title = "NoteTakerAI — Recording"; panel.isReleasedWhenClosed = false
-        panel.contentView = NSHostingView(rootView: RecordingCaptureView(model: model, openRecording: { [weak self] in self?.showWindow() },
-                                                                       newRecording: { [weak self] in self?.newRecordingWindow() }))
+        panel.title = "Recording"; panel.isReleasedWhenClosed = false
+        panel.contentView = NSHostingView(rootView: RecordingCaptureView(model: model, openRecording: { [weak self] in
+            guard let self, !self.model.busy,
+                  let capture = self.model.sessions.first(where: { $0.id == self.model.captureSessionID }) else { return }
+            if capture.projectID != self.model.selectedProjectID { self.model.selectProject(capture.projectID) }
+            self.model.selection = capture.id
+            self.recordingWindow?.close()
+            self.showWindow()
+        }, newRecording: { [weak self] in self?.newRecordingWindow() }))
         panel.center(); recordingWindow = panel
         panel.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
         if startImmediately { model.toggleRecording() }
@@ -1191,7 +1097,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func quit() { NSApp.terminate(nil) }
     @objc func about() {
         var options: [NSApplication.AboutPanelOptionKey: Any] = [
-            .applicationName: "NoteTakerAI", .applicationVersion: "0.7.0 · Separate capture windows",
+            .applicationName: "NoteTakerAI", .applicationVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0",
             .credits: NSAttributedString(string: "Whisper Base transcription · sherpa-onnx speaker detection\nAll processing stays on this Mac.")
         ]
         if let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
