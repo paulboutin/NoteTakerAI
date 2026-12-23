@@ -53,7 +53,7 @@ Choose **Meeting Notes → Generate Meeting Notes** after transcription. Get a s
 
 ![Example meeting notes with source timestamps and a quoted Friday commitment](Screenshots/MeetingNotes.png)
 
-Generating notes requires **macOS 26 Tahoe or later** with Apple Intelligence available. If the on-device model declines a transcript, NoteTakerAI can show labeled excerpts instead. Recording, transcription and dictation work without Apple Intelligence. [How meeting notes work](GUIDE.md#meeting-notes).
+Generating notes requires **macOS 26 Tahoe or later** with Apple Intelligence available. When Apple declines a section, the app keeps the other summaries and selects key sentences directly from the affected passages. Recording, transcription and dictation work without Apple Intelligence. [How meeting notes work](GUIDE.md#meeting-notes).
 
 ## Apple Watch and iPhone
 
