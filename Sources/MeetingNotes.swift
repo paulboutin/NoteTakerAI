@@ -16,7 +16,14 @@ struct MeetingNotes: Codable, Equatable {
     let takeaways: [Point]
     let followUps: [Point]
     var transcriptOnly: Bool?
-    var isHighlights: Bool { transcriptOnly == true }
+    var partial: Bool?
+    var isHighlights: Bool { transcriptOnly == true && summary.isEmpty }
+    var usedFallback: Bool { transcriptOnly == true || partial == true }
+    var method: String? {
+        if transcriptOnly == true { return "Summarized on this Mac using sentences from the transcript" }
+        if partial == true { return "Includes section summaries or selected transcript sentences where Apple Intelligence could not finish" }
+        return nil
+    }
 
     func plainText(title: String) -> String {
         func list(_ points: [Point]) -> String {
@@ -30,7 +37,7 @@ struct MeetingNotes: Codable, Equatable {
             return [title, "Transcript highlights · Original excerpts", list(takeaways),
                     "Possible follow-ups\n" + list(followUps)].joined(separator: "\n\n")
         }
-        return [title, "Summary\n" + summary, "Key takeaways\n" + list(takeaways),
+        return [title, "Summary\n" + summary + (method.map { "\n\n" + $0 } ?? ""), "Key takeaways\n" + list(takeaways),
                 "Follow-ups\n" + list(followUps)].joined(separator: "\n\n")
     }
 }
@@ -150,19 +157,6 @@ enum MeetingNotesEngine {
         return items.filter { seen.insert($0.text.lowercased()).inserted }
     }
 
-    /// If generation is declined, return only labeled, directly verifiable
-    /// transcript excerpts. Never send a refused request back to the model.
-    static func withHighlights(for session: Session, operation: () async throws -> MeetingNotes) async throws -> MeetingNotes {
-        try Task.checkCancellation()
-        do {
-            return try await operation()
-        } catch {
-            try Task.checkCancellation()
-            guard isModelRefusal(error) else { throw error }
-            return try highlights(session)
-        }
-    }
-
     private static func isModelRefusal(_ error: Error) -> Bool {
         #if canImport(FoundationModels)
         #if compiler(>=6.4)
@@ -183,61 +177,125 @@ enum MeetingNotesEngine {
         return false
     }
 
-    static func highlights(_ session: Session) throws -> MeetingNotes {
-        let lines = try sections(session).flatMap { $0 }
-        let tasks = actions([], in: lines)
-        let taskTexts = Set(tasks.map(\.text))
-        var ranked: [(index: Int, score: Int)] = []
-        let decisions = #"(?i)\b(decided|agreed|approved|confirmed|rejected|postponed|decision|deadline|next step|priority|blocked|risk|goal)\b"#
-        for (index, line) in lines.enumerated() where !taskTexts.contains(line.text) {
-            let words = line.text.split(separator: " ", maxSplits: 24)
-            if words.count < 5 && lines.count > 1 { continue }
-            let priority = line.text.range(of: decisions, options: .regularExpression) == nil ? 0 : 100
-            ranked.append((index, priority + words.count))
+    // Rank complete sentences from every affected passage. Never turn a
+    // question into a decision or infer an owner from adjacent speakers.
+    static func extract(_ lines: [Line]) throws -> Section {
+        struct Candidate {
+            let line: Line
+            let words: String
+            let terms: Set<String>
+            let priority: Int
         }
-        let picks = ranked.sorted { $0.score > $1.score }.prefix(6).map(\.index).sorted()
-        let passages = unique(picks.map { index in
-            let row = lines[index]
-            return MeetingNotes.Point(text: row.text, segmentID: row.id, start: row.start)
-        })
-        let excerpt = passages.isEmpty && tasks.isEmpty ? [MeetingNotes.Point(text: lines[0].text, segmentID: lines[0].id, start: lines[0].start)] : passages
-        return MeetingNotes(sourceDigest: session.notesDigest, summary: "", takeaways: excerpt,
-                            followUps: tasks, transcriptOnly: true)
+        let emphasis = #"(?i)\b(decided|agreed|approved|confirmed|rejected|postponed|cancelled|instead|actually|correction|no, |decision|deadline|next step|priority|blocked|risk|goal|unresolved|waiting|still need|haven['’]t settled)\b"#
+        let stop = Set("this that were with will about there have just what know would could really going they're think need when your from then like".split(separator: " ").map(String.init))
+        var candidates = [Candidate](), tasks = [MeetingNotes.Point]()
+        var counts = [String: Int](), seen = Set<String>()
+        for line in lines {
+            try Task.checkCancellation()
+            guard let colon = line.text.range(of: ": ") else { continue }
+            let speaker = String(line.text[..<colon.upperBound])
+            let passage = String(line.text[colon.upperBound...])
+            var sentences = [String]()
+            passage.enumerateSubstrings(in: passage.startIndex..., options: .bySentences) { value, _, _, _ in
+                if let value { sentences.append(value.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            }
+            for words in sentences where !words.isEmpty {
+                let source = Line(id: line.id, start: line.start, text: speaker + words)
+                let promises = actions([], in: [source])
+                if !promises.isEmpty { tasks += promises; continue }
+                guard seen.insert(words.lowercased()).inserted else { continue }
+                let tokens = words.lowercased().split { !$0.isLetter && !$0.isNumber }
+                let terms = Set(tokens.filter { $0.count >= 4 }.map(String.init)).subtracting(stop)
+                for term in terms { counts[term, default: 0] += 1 }
+                let emphasisScore = words.range(of: emphasis, options: .regularExpression) == nil ? 0 : 40
+                let score = words.contains("?") ? -100 : emphasisScore + min(tokens.count, 16) - (tokens.count > 52 ? 18 : 0)
+                candidates.append(Candidate(line: source, words: words, terms: terms, priority: score))
+            }
+        }
+        var ranked = candidates.indices.map { i -> (index: Int, score: Int) in
+            let c = candidates[i]
+            let topical = c.terms.reduce(0) { $0 + min(3, (counts[$1] ?? 1) - 1) }
+            return (i, c.priority + min(16, topical))
+        }
+        ranked.sort { $0.score == $1.score ? $0.index > $1.index : $0.score > $1.score }
+        var picks = [Int]()
+        for (i, score) in ranked {
+            if !picks.isEmpty && score < 4 { break }
+            let terms = candidates[i].terms
+            if !terms.isEmpty && picks.contains(where: {
+                let other = candidates[$0].terms
+                return terms.intersection(other).count * 4 >= terms.union(other).count * 3
+            }) { continue }
+            picks.append(i)
+            if picks.count == 6 { break }
+        }
+        let points = picks.sorted().map { i in
+            let line = candidates[i].line
+            return MeetingNotes.Point(text: line.text, segmentID: line.id, start: line.start)
+        }
+        let summary = picks.prefix(3).sorted().map { i in
+            let c = candidates[i]
+            // Keep the speaker attached to first-person claims.
+            return c.words.range(of: #"(?i)\b(I|me|my|mine)\b"#, options: .regularExpression) == nil ? c.words : c.line.text
+        }.joined(separator: " ")
+        return Section(summary: summary.isEmpty ? (tasks.first?.text ?? lines.first?.text ?? "") : summary,
+                       takeaways: points, followUps: unique(tasks))
+    }
+
+    // A refusal affects only that section. Keep successful AI notes and never
+    // feed a declined section, or its excerpts, back into model generation.
+    static func draft(_ session: Session, groups: [[Line]],
+                      progress: @MainActor (Double, String) -> Void,
+                      analyzeSection: ([Line]) async throws -> Section,
+                      combineSections: ([Section]) async throws -> Section) async throws -> MeetingNotes {
+        var parts = [Section](), declined = [Line]()
+        for (i, lines) in groups.enumerated() {
+            try Task.checkCancellation()
+            await progress(Double(i) / Double(groups.count) * 0.85, "Reviewing transcript · \(i + 1) of \(groups.count)")
+            do { parts.append(try await analyzeSection(lines)) }
+            catch {
+                try Task.checkCancellation()
+                guard isModelRefusal(error) else { throw error }
+                declined += lines
+            }
+        }
+        if parts.count > 1 { await progress(0.85, "Combining meeting notes…") }
+        var separate = false
+        while parts.count > 1 {
+            var next = [Section]()
+            for i in stride(from: 0, to: parts.count, by: 4) {
+                try Task.checkCancellation()
+                let group = Array(parts[i..<min(parts.count, i + 4)])
+                if group.count == 1 { next.append(group[0]); continue }
+                do { next.append(try await combineSections(group)) }
+                catch {
+                    try Task.checkCancellation()
+                    guard isModelRefusal(error) else { throw error }
+                    separate = true
+                    break
+                }
+            }
+            if separate { break }
+            parts = next
+        }
+        try Task.checkCancellation()
+        let onlyExtracted = parts.isEmpty
+        if !declined.isEmpty { parts.append(try extract(declined)) }
+        guard !parts.isEmpty else { throw AppError.message("This transcript has no text to summarize.") }
+        let summary = parts.map(\.summary).joined(separator: "\n\n")
+        let tasks = unique(parts.flatMap(\.followUps)).sorted { ($0.start ?? 0) < ($1.start ?? 0) }
+        return MeetingNotes(sourceDigest: session.notesDigest, summary: summary,
+                            takeaways: unique(parts.flatMap(\.takeaways)), followUps: tasks,
+                            transcriptOnly: onlyExtracted ? true : nil,
+                            partial: !onlyExtracted && (separate || !declined.isEmpty) ? true : nil)
     }
 
     static func generate(_ session: Session, progress: @MainActor (Double, String) -> Void) async throws -> MeetingNotes {
-        try await withHighlights(for: session) {
-            try await generateDraft(session, progress: progress)
-        }
-    }
-
-    private static func generateDraft(_ session: Session, progress: @MainActor (Double, String) -> Void) async throws -> MeetingNotes {
         if let reason = unavailableReason { throw AppError.message(reason) }
         #if canImport(FoundationModels)
         if #available(macOS 26.0, *) {
-            let groups = try sections(session)
-            var parts = [Section]()
-            for (i, lines) in groups.enumerated() {
-                try Task.checkCancellation()
-                await progress(Double(i) / Double(groups.count) * 0.85, "Reviewing transcript · \(i + 1) of \(groups.count)")
-                parts.append(try await analyze(lines))
-            }
-            // Reconcile summaries across the meeting. Keep action items from
-            // every section even if a later summary omits them.
-            if parts.count > 1 { await progress(0.85, "Combining meeting notes…") }
-            while parts.count > 1 {
-                var next = [Section]()
-                for i in stride(from: 0, to: parts.count, by: 4) {
-                    try Task.checkCancellation()
-                    let group = Array(parts[i..<min(parts.count, i + 4)])
-                    next.append(group.count == 1 ? group[0] : try await combine(group))
-                }
-                parts = next
-            }
-            try Task.checkCancellation()
-            let result = parts[0]
-            return MeetingNotes(sourceDigest: session.notesDigest, summary: result.summary,
-                                takeaways: result.takeaways, followUps: result.followUps)
+            return try await draft(session, groups: sections(session), progress: progress,
+                                   analyzeSection: analyze, combineSections: combine)
         }
         #endif
         throw AppError.message("This build does not include on-device meeting notes.")

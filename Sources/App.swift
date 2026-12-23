@@ -410,7 +410,7 @@ final class AppModel: ObservableObject {
                 try Task.checkCancellation()
                 guard let index = sessions.firstIndex(where: { $0.id == session.id }),
                       sessions[index].notesDigest == notes.sourceDigest else { return }
-                if notes.isHighlights, let previous = sessions[index].currentNotes, !previous.isHighlights {
+                if notes.usedFallback, let previous = sessions[index].currentNotes, !previous.usedFallback {
                     self.error = "Apple Intelligence declined this pass. Your previously saved notes are unchanged."
                     return
                 }

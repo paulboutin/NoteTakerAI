@@ -54,17 +54,43 @@ func checkMeetingNotes(in directory: URL) async throws {
     print("PASS: Meeting notes persistence, freshness, timestamps, bounded sections and text export")
     #if canImport(FoundationModels)
     if #available(macOS 26, *) {
-        var calls = 0
-        let fallback = try await MeetingNotesEngine.withHighlights(for: session) {
-            calls += 1
-            throw LanguageModelSession.GenerationError.guardrailViolation(.init(debugDescription: "Synthetic refusal"))
+        typealias Engine = MeetingNotesEngine
+        func refused() -> LanguageModelSession.GenerationError {
+            .guardrailViolation(.init(debugDescription: "Synthetic refusal"))
         }
-        try require(calls == 1 && fallback.isHighlights && fallback.summary.isEmpty, "No retry or invented summary after refusal")
+        func draft(_ input: [[Engine.Line]], _ operation: ([Engine.Line]) async throws -> Engine.Section) async throws -> MeetingNotes {
+            try await Engine.draft(session, groups: input, progress: { _, _ in }, analyzeSection: operation,
+                                   combineSections: { _ in throw refused() })
+        }
+        var calls = 0
+        let fallback = try await draft(sections) { _ in
+            calls += 1
+            throw refused()
+        }
+        try require(calls == 1 && fallback.summary.contains("We decided to launch in June because the payment integration is late."), "Summary must cover the decision after one refused request")
         try require(fallback.takeaways.contains { $0.start == 8 && $0.text == "Maya: We decided to launch in June because the payment integration is late." }
-                    && fallback.followUps == actionsFromText && fallback.plainText(title: "Sample").contains("Transcript highlights"),
+                    && fallback.followUps == actionsFromText && fallback.plainText(title: "Sample").contains("Summary"),
                     "Refused requests show only labeled original passages with accurate timestamps")
+        var corrected = session
+        corrected.transcript = [
+            segment(0, "a", "Did we decide to move to Montreal?"),
+            segment(5, "b", "No, we are staying in Toronto. Moving is too expensive."),
+            segment(8, "a", "The renovation budget is still unresolved. I'll call the landlord on Friday.")
+        ]
+        let brief = try Engine.extract(Engine.sections(corrected).flatMap { $0 })
+        try require(brief.summary.contains("staying in Toronto") && !brief.summary.contains("Montreal")
+                    && brief.summary.contains("budget") && brief.followUps.map(\.text) == ["Paul: I'll call the landlord on Friday."],
+                    "Keep the correction, unresolved issue and dated task distinct from the proposal")
+        let chunks = sections[0].map { [$0] }
+        let mixed = try await draft(chunks) { rows in
+            if rows[0].start == 8 { throw refused() }
+            return Engine.Section(summary: "Approved section at \(rows[0].start)", takeaways: [], followUps: Engine.actions([], in: rows))
+        }
+        try require(mixed.partial == true && mixed.summary.contains("Approved section at 0")
+                    && mixed.summary.contains("Approved section at 16") && mixed.summary.contains("launch in June")
+                    && mixed.followUps == actionsFromText, "Preserve usable sections when one section and synthesis are declined")
         do {
-            _ = try await MeetingNotesEngine.withHighlights(for: session) { throw CancellationError() }
+            _ = try await draft(sections) { _ in throw CancellationError() }
             throw AppError.message("CHECK FAILED: Cancellation replaced the notes")
         } catch is CancellationError {}
         try require(session.displayText == original && session.currentNotes == notes, "Transcript and prior saved notes are untouched")

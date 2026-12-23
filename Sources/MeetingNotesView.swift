@@ -27,7 +27,7 @@ struct MeetingNotesView: View {
                             .disabled(MeetingNotesEngine.unavailableReason != nil)
                     }.disabled(model.busy)
                     if notes.isHighlights {
-                        Label("Apple Intelligence declined this transcript. These are selected excerpts in the original wording. No AI summary was saved.", systemImage: "text.quote")
+                        Label("These highlights were saved by an earlier build. Choose Regenerate for a summary.", systemImage: "text.quote")
                             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     } else {
                         Text(verbatim: notes.summary).font(.system(size: 15)).lineSpacing(5).textSelection(.enabled)
@@ -35,7 +35,7 @@ struct MeetingNotesView: View {
                     section(notes.isHighlights ? "Transcript excerpts" : "Key takeaways", icon: "lightbulb", items: notes.takeaways, empty: "No key takeaways identified.")
                     section(notes.isHighlights ? "Possible follow-ups" : "Follow-ups", icon: "checklist", items: notes.followUps, empty: "No follow-ups identified.")
                     Divider()
-                    Label("Generated on this Mac. Check names and deadlines against the recording.", systemImage: "info.circle")
+                    Label(notes.isHighlights ? "Original transcript excerpts" : (notes.method ?? "Generated on this Mac. Check names and deadlines against the recording."), systemImage: "info.circle")
                         .font(.callout).foregroundStyle(.secondary)
                 }.frame(maxWidth: 830, alignment: .leading).padding(.horizontal, 32).padding(.vertical, 22)
             }.frame(maxWidth: .infinity)
